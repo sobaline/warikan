@@ -506,6 +506,6 @@ main > .seg { margin-bottom: 4px; }
 .bet-row input[readonly] { opacity: 0.7; }
 .pill { position: relative; margin: 0; padding: 7px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 0.85rem; color: var(--sub); cursor: pointer; white-space: nowrap; }
 .pill input { position: absolute; opacity: 0; pointer-events: none; }
-.pill.win:has(input:checked) { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
-.pill.lose:has(input:checked) { background: var(--minus); border-color: var(--minus); color: #fff; font-weight: 700; }
+.pill.win.on { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+.pill.lose.on { background: var(--minus); border-color: var(--minus); color: #fff; font-weight: 700; }
 #bet-preview.error { color: var(--minus); }

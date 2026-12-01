@@ -1054,10 +1054,11 @@ function viewExpenseForm() {
   const e = state.view.id ? d.expenses.find((x) => x.id === state.view.id) : null;
   const cur = e?.currency ?? 'JPY';
   const personal = !e && state.view.personal;
-  const shareIds = e ? sharesOf(e.id) : personal ? [state.me] : d.members.map((m) => m.id);
+  // 賭けの支払いでは、通常の欄（誰の分・個別金額）は新規と同じ状態にしておく
+  const shareIds = e && !e.bet ? sharesOf(e.id) : personal ? [state.me] : d.members.map((m) => m.id);
   const actual = e && e.currency !== 'JPY' && e.jpy_confirmed ? Number(e.jpy_amount) : '';
   const settledIds = e ? settledOf(e) : [];
-  const fixed = e ? fixedOf(e) : null;
+  const fixed = e && !e.bet ? fixedOf(e) : null;
   const openMore = cur !== 'JPY' || settledIds.length > 0 || !!e?.prepaid || !!e?.bet;
   const bet = !!e?.bet;
   const betRes = e ? betResult(e) : null;
@@ -1066,6 +1067,7 @@ function viewExpenseForm() {
   if (fixed) for (const v of fixed.values()) fixedSum += v;
   // 以前の「個別の合計＋残りを均等に割る」形で入れた支払いは、合計の欄を残す
   const legacy = !!fixed && fixedSum !== Math.round(Number(e.amount));
+  const amountValue = e && !e.bet ? Number(e.amount) : '';
   return `
     <div class="sheet">
       <form id="expense-form" class="card" data-legacy="${legacy ? 1 : 0}">
@@ -1073,7 +1075,7 @@ function viewExpenseForm() {
         <label>何に<input name="title" required maxlength="60" value="${esc(e?.title ?? '')}" placeholder="${personal ? '例：お土産' : '例：夕食'}"></label>
         <label id="amount-box">金額（<span id="cur-label">${esc(cur)}</span>）
           <div class="row amount-row">
-            <input name="amount" type="text" inputmode="decimal" autocomplete="off" required value="${e ? Number(e.amount) : ''}" placeholder="例：3000　1200+800　5690×4">
+            <input name="amount" type="text" inputmode="decimal" autocomplete="off" required value="${amountValue}" placeholder="例：3000　1200+800　5690×4">
             <button type="button" class="btn small" data-act="amount-plus" aria-label="＋を入れる（もう1回押すと×）">＋</button>
           </div>
           <span class="calc" id="calc-result"></span>
@@ -1106,8 +1108,8 @@ function viewExpenseForm() {
             return `
             <div class="bet-row">
               <span class="bet-name">${esc(m.name)}</span>
-              <label class="pill win"><input type="checkbox" name="win_${m.id}" ${v > 0 ? 'checked' : ''}>勝ち</label>
-              <label class="pill lose"><input type="checkbox" name="lose_${m.id}" ${v < 0 ? 'checked' : ''}>負け</label>
+              <label class="pill win ${v > 0 ? 'on' : ''}"><input type="checkbox" name="win_${m.id}" ${v > 0 ? 'checked' : ''}>勝ち</label>
+              <label class="pill lose ${v < 0 ? 'on' : ''}"><input type="checkbox" name="lose_${m.id}" ${v < 0 ? 'checked' : ''}>負け</label>
               <input name="betamt_${m.id}" type="number" inputmode="numeric" min="0" step="1" value="${v ? Math.abs(v) : ''}" placeholder="円">
             </div>`;
           }).join('')}
@@ -1214,6 +1216,7 @@ function formBet(f) {
     if (f.elements[`win_${m.id}`].checked) win.push({ id: m.id, amt, input });
     else if (f.elements[`lose_${m.id}`].checked) lose.push({ id: m.id, amt, input });
   }
+  f.querySelectorAll('.pill').forEach((el) => el.classList.toggle('on', el.querySelector('input').checked));
   const sum = (xs) => xs.reduce((a, x) => a + x.amt, 0);
   if (win.length === 1 && lose.length) {
     win[0].amt = sum(lose);
@@ -1252,6 +1255,15 @@ function updatePreview() {
   document.getElementById('cur-label').textContent = cur;
   f.querySelector('.fx').hidden = cur === 'JPY';
 
+  // 個別入力・賭けに切り替えると合計の欄が自動になるので、戻したときに元の合計を戻す
+  {
+    const autoNow = f.bet.checked || (f.custom_split.checked && f.currency.value === 'JPY' && f.dataset.legacy !== '1');
+    if (autoNow && f.dataset.prevAmount === undefined) f.dataset.prevAmount = f.amount.value;
+    if (!autoNow && f.dataset.prevAmount !== undefined) {
+      f.amount.value = f.dataset.prevAmount;
+      delete f.dataset.prevAmount;
+    }
+  }
   const p = document.getElementById('jpy-preview');
   const amount = evalAmount(f.amount.value) || 0;
   const calc = document.getElementById('calc-result');
