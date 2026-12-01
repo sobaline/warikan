@@ -304,6 +304,9 @@ function isPersonal(e) {
   return ids.length === 1 && ids[0] === e.payer_id;
 }
 
+// 賭け・ゲームの勝ち負け。精算には入れるが、使ったお金（合計・家計簿）には入れない
+const isBet = (e) => !!e.bet;
+
 // 新しい順（日付 → 時間 → 入力した順）
 function sortedExpenses() {
   return [...state.data.expenses].sort((a, b) => b.paid_at.localeCompare(a.paid_at)
@@ -775,8 +778,8 @@ function viewSheet() {
 function viewExpenses() {
   const d = state.data;
   const all = sortedExpenses();
-  const mine = (e) => shareAmounts(e).get(state.me) || 0;
-  const groupList = all.filter((e) => !isPersonal(e));
+  const mine = (e) => (isBet(e) ? 0 : shareAmounts(e).get(state.me) || 0);
+  const groupList = all.filter((e) => !isPersonal(e) && !isBet(e));
   const total = groupList.reduce((sum, e) => sum + Math.round(Number(e.jpy_amount)), 0);
   const myTotal = all.reduce((sum, e) => sum + mine(e), 0);
   const myPersonal = all.filter((e) => isPersonal(e) && e.payer_id === state.me).reduce((sum, e) => sum + mine(e), 0);
@@ -883,6 +886,17 @@ function expenseRow(e) {
       : myShare != null ? `あなた ${yen(myShare)}` : `1人${perPerson(total, n)}`;
   const time = e.paid_time ? `${e.paid_time.slice(0, 5)}・` : '';
   const cat = e.category ? ` <span class="tag">${esc(e.category)}</span>` : '';
+  if (isBet(e)) {
+    const each = shareAmounts(e).get(state.me);
+    return `
+    <li class="item" data-act="edit-expense" data-id="${e.id}">
+      <div class="main">
+        <div class="title">${esc(e.title)}${stBadge}</div>
+        <div class="sub">${time}${esc(nameOf(e.payer_id))}の勝ち・${n}人が負け${each != null ? `（あなた −${yen(each)}）` : ''} <span class="tag">賭け</span></div>
+      </div>
+      <div class="amt">${yen(e.jpy_amount)}${foreign}</div>
+    </li>`;
+  }
   return `
     <li class="item" data-act="edit-expense" data-id="${e.id}">
       <div class="main">
@@ -1014,35 +1028,52 @@ function viewExpenseForm() {
   const actual = e && e.currency !== 'JPY' && e.jpy_confirmed ? Number(e.jpy_amount) : '';
   const settledIds = e ? settledOf(e) : [];
   const fixed = e ? fixedOf(e) : null;
-  const openMore = cur !== 'JPY' || !!fixed || settledIds.length > 0 || !!e?.prepaid;
+  const openMore = cur !== 'JPY' || settledIds.length > 0 || !!e?.prepaid || !!e?.bet;
+  const bet = !!e?.bet;
+  // 個別入力で、個別の合計がそのまま支払いの合計になっているときは、合計を自動で出す
+  let fixedSum = 0;
+  if (fixed) for (const v of fixed.values()) fixedSum += v;
+  // 以前の「個別の合計＋残りを均等に割る」形で入れた支払いは、合計の欄を残す
+  const legacy = !!fixed && fixedSum !== Math.round(Number(e.amount));
   return `
     <div class="sheet">
-      <form id="expense-form" class="card">
+      <form id="expense-form" class="card" data-legacy="${legacy ? 1 : 0}">
         <h2>${e ? '支払いを編集' : personal ? '自分の買い物を追加' : '支払いを追加'}</h2>
         <label>何に<input name="title" required maxlength="60" value="${esc(e?.title ?? '')}" placeholder="${personal ? '例：お土産' : '例：夕食'}"></label>
-        <label>金額（<span id="cur-label">${esc(cur)}</span>）
+        <label id="amount-box">金額（<span id="cur-label">${esc(cur)}</span>）
           <div class="row amount-row">
             <input name="amount" type="text" inputmode="decimal" autocomplete="off" required value="${e ? Number(e.amount) : ''}" placeholder="例：3000　1200+800　5690×4">
             <button type="button" class="btn small" data-act="amount-plus" aria-label="＋を入れる（もう1回押すと×）">＋</button>
           </div>
           <span class="calc" id="calc-result"></span>
         </label>
-        <label>立て替えた人
+        <label><span id="payer-label">${bet ? '勝った人' : '立て替えた人'}</span>
           <select name="payer">${d.members.map((m) => `<option value="${m.id}" ${m.id === (e?.payer_id ?? state.me) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
         </label>
-        <div class="label">誰の分？</div>
+        <div class="label-row">
+          <span class="label" id="share-label">${bet ? '負けた人' : '誰の分？'}</span>
+          <label class="check mini"><input type="checkbox" name="custom_split" ${fixed ? 'checked' : ''}>金額を個別に入力</label>
+        </div>
         <div class="checks">
           ${d.members.map((m) => `<label class="check"><input type="checkbox" name="share" value="${m.id}" ${shareIds.includes(m.id) ? 'checked' : ''}>${esc(m.name)}</label>`).join('')}
+        </div>
+        <div class="custom" ${fixed ? '' : 'hidden'}>
+          ${d.members.map((m) => `
+            <label class="fixed-row" data-member="${m.id}">${esc(m.name)}
+              <input name="fixed_${m.id}" type="number" inputmode="numeric" min="0" step="1" value="${fixed?.has(m.id) && fixed.get(m.id) ? fixed.get(m.id) : ''}" placeholder="0">
+            </label>`).join('')}
+          <p class="hint" id="custom-preview"></p>
         </div>
         <p class="per-person" id="per-person"></p>
 
         <details class="more" ${openMore ? 'open' : ''}>
-          <summary>詳細（日時・種類・通貨・個別金額・その場で精算）</summary>
+          <summary><span>詳細を入力</span><span class="sub">日時・旅行前・種類・通貨・賭け・その場で精算</span></summary>
           <div class="row">
             <label class="grow">日付<input name="paid_at" type="date" value="${esc(e?.paid_at ?? today())}"></label>
             <label class="grow">時間<input name="paid_time" type="time" value="${esc(e ? (e.paid_time ?? '').slice(0, 5) : nowTime())}"></label>
           </div>
           <label class="check"><input type="checkbox" name="prepaid" ${e?.prepaid ? 'checked' : ''}>旅行前に払った支払い（航空券・ホテルなど）</label>
+          <label class="check"><input type="checkbox" name="bet" ${bet ? 'checked' : ''}>賭け・ゲームの勝ち負け（合計・家計簿に入れない）</label>
           <label>種類
             <select name="category">
               <option value="">未分類</option>
@@ -1061,20 +1092,6 @@ function viewExpenseForm() {
               <input name="jpy_actual" type="number" inputmode="numeric" min="0" step="1" value="${actual}" placeholder="入力すると、この金額で精算します">
             </label>
             <p class="hint" id="jpy-preview"></p>
-          </div>
-
-          <div class="label">割り方</div>
-          <div class="radios">
-            <label class="check"><input type="radio" name="split" value="even" ${fixed ? '' : 'checked'}>均等</label>
-            <label class="check"><input type="radio" name="split" value="custom" ${fixed ? 'checked' : ''}>金額を個別に入力</label>
-          </div>
-          <div class="custom" ${fixed ? '' : 'hidden'}>
-            <p class="hint">食べた分などを1人ずつ円で入れてください。合計との差（シェアした料理や税など）は、割る人全員で均等に割ります。空欄は0円です。</p>
-            ${d.members.map((m) => `
-              <label class="fixed-row" data-member="${m.id}">${esc(m.name)}
-                <input name="fixed_${m.id}" type="number" inputmode="numeric" min="0" step="1" value="${fixed?.has(m.id) && fixed.get(m.id) ? fixed.get(m.id) : ''}">
-              </label>`).join('')}
-            <p class="hint" id="custom-preview"></p>
           </div>
 
           <div class="label">その場で精算した人</div>
@@ -1129,7 +1146,7 @@ function formJpy(f) {
 const formSeed = () => state.view?.id || state.view?.newId || '';
 
 const formShares = (f) => [...f.querySelectorAll('input[name="share"]:checked')].map((i) => i.value);
-const formCustom = (f) => f.querySelector('input[name="split"]:checked')?.value === 'custom';
+const formCustom = (f) => !!f.custom_split?.checked;
 
 function formFixed(f, shares) {
   const map = new Map();
@@ -1160,19 +1177,40 @@ function updatePreview() {
   else if (amount && rate) p.textContent = `仮の円額：${yen(amount * rate)}（明細の金額がわかったら上に入力）`;
   else p.textContent = '';
 
+  const bet = f.bet.checked;
+  document.getElementById('payer-label').textContent = bet ? '勝った人' : '立て替えた人';
+  document.getElementById('share-label').textContent = bet ? '負けた人' : '誰の分？';
   const shares = formShares(f);
   const custom = formCustom(f);
   f.querySelector('.custom').hidden = !custom;
   f.querySelectorAll('.fixed-row').forEach((row) => { row.hidden = !shares.includes(row.dataset.member); });
+  // 個別入力では、合計の欄を消して、個別の合計をそのまま支払いの合計にする
+  const auto = custom && cur === 'JPY' && f.dataset.legacy !== '1';
+  document.getElementById('amount-box').hidden = auto;
+  if (auto) {
+    let s = 0;
+    for (const v of formFixed(f, shares).values()) s += v;
+    f.amount.value = String(s);
+    calc.textContent = '';
+  }
 
   const pp = document.getElementById('per-person');
   const cp = document.getElementById('custom-preview');
   const jpy = formJpy(f);
   cp.classList.remove('error');
+  cp.classList.toggle('total', auto);
   if (!(jpy > 0) || !shares.length) {
     pp.textContent = '';
-    cp.textContent = '';
+    cp.textContent = auto ? '合計 0円' : '';
     return;
+  }
+  if (bet) {
+    const losers = shares.filter((id) => id !== f.payer.value);
+    if (!losers.length) pp.textContent = '負けた人を選んでください';
+    else if (!custom && jpy % losers.length === 0) pp.textContent = `負けた${losers.length}人が ${nameOf(f.payer.value)} に1人 ${yen(jpy / losers.length)} 払います`;
+    else if (!custom) pp.textContent = `負けた${losers.length}人が ${nameOf(f.payer.value)} に合計 ${yen(jpy)} 払います`;
+    else pp.textContent = '';
+    if (!custom) { cp.textContent = ''; return; }
   }
   if (!custom) {
     if (shares.length === 1 && shares[0] === f.payer.value) {
@@ -1196,9 +1234,11 @@ function updatePreview() {
     cp.classList.add('error');
     return;
   }
+  cp.textContent = sum === jpy ? `合計 ${yen(jpy)}`
+    : `個別の合計 ${yen(sum)}・残り ${yen(jpy - sum)} を${shares.length}人で均等に割ります`;
+  // 残りを割るときだけ、1人ずつの負担額を出す
   const parts = splitExpense(jpy, f.payer.value, shares, fixed, formSeed());
-  cp.textContent = `個別の合計 ${yen(sum)}・残り ${yen(jpy - sum)} を${shares.length}人で均等に割ります`;
-  pp.textContent = shares.map((id) => `${nameOf(id)} ${yen(parts.get(id))}`).join('　');
+  pp.textContent = sum === jpy ? '' : shares.map((id) => `${nameOf(id)} ${yen(parts.get(id))}`).join('　');
 }
 
 async function fetchRate(cur) {
@@ -1229,13 +1269,16 @@ async function fillRate() {
 }
 
 async function saveExpense(f) {
-  const shares = formShares(f);
-  if (!shares.length) return toast('誰の分かを1人以上選んでください');
+  const bet = f.bet.checked;
+  // 賭けでは、勝った人は負けた人に入れない
+  const shares = formShares(f).filter((id) => !bet || id !== f.payer.value);
+  if (!shares.length) return toast(bet ? '負けた人を1人以上選んでください' : '誰の分かを1人以上選んでください');
   const title = f.title.value.trim();
   const amount = evalAmount(f.amount.value);
   const currency = f.currency.value;
   if (!title) return toast('「何に」を入れてください');
   if (Number.isNaN(amount) || amount < 0) return toast('金額を正しく入力してください');
+  if (!amount && formCustom(f)) return toast('1人ずつの金額を入れてください');
   if (currency === 'JPY' && !Number.isInteger(amount)) return toast('円は1円単位で入力してください');
 
   let rate = 1;
@@ -1272,6 +1315,7 @@ async function saveExpense(f) {
     paid_time: f.paid_time.value || null,
     category: f.category.value || null,
     prepaid: f.prepaid.checked,
+    bet,
   };
 
   // 時間差で他の人が入力・削除していることがあるので、保存の直前に最新を読み直す
@@ -1285,7 +1329,7 @@ async function saveExpense(f) {
   if (state.view.id && state.view.snapshot) {
     const before = state.view.snapshot;
     const latest = expenseSnapshot(state.view.id);
-    const keys = ['title', 'amount', 'currency', 'rate', 'jpy_amount', 'jpy_confirmed', 'payer_id', 'paid_at', 'paid_time', 'category', 'prepaid'];
+    const keys = ['title', 'amount', 'currency', 'rate', 'jpy_amount', 'jpy_confirmed', 'payer_id', 'paid_at', 'paid_time', 'category', 'prepaid', 'bet'];
     const rowChanged = keys.some((k) => String(before.row[k] ?? '') !== String(latest.row[k] ?? ''));
     if (rowChanged || before.shares !== latest.shares) {
       const what = rowChanged ? expenseDiff(before.row, latest.row) : '割る人などを変更';
@@ -1522,6 +1566,7 @@ async function confirmSettle(on) {
 function viewMine() {
   const me = state.me;
   const items = sortedExpenses()
+    .filter((e) => !isBet(e))
     .map((e) => ({ e, v: shareAmounts(e).get(me) || 0 }))
     .filter((x) => x.v > 0);
   const total = items.reduce((sum, x) => sum + x.v, 0);
@@ -1767,7 +1812,7 @@ async function restoreFromLog(logId, quiet = false) {
     if (!d.members.some((m) => m.id === r.payer_id)) return toast('立て替えた人がもういないため戻せません');
     if (!quiet && !await askConfirm(`支払い「${r.title}」（${yen(r.jpy_amount)}）を元に戻しますか？`, { ok: '元に戻す' })) return;
     const row = {};
-    for (const k of ['id', 'group_id', 'payer_id', 'title', 'amount', 'currency', 'rate', 'jpy_amount', 'jpy_confirmed', 'receipt_path', 'paid_at', 'paid_time', 'category', 'prepaid', 'created_at']) {
+    for (const k of ['id', 'group_id', 'payer_id', 'title', 'amount', 'currency', 'rate', 'jpy_amount', 'jpy_confirmed', 'receipt_path', 'paid_at', 'paid_time', 'category', 'prepaid', 'bet', 'created_at']) {
       if (k in r) row[k] = r[k];
     }
     await check(state.db.from('expenses').insert(row));
@@ -1846,6 +1891,7 @@ function expenseChanges(o, n) {
   if ((o.paid_time || '') !== (n.paid_time || '')) add('時間', (o.paid_time || 'なし').slice(0, 5), (n.paid_time || 'なし').slice(0, 5));
   if ((o.category || '') !== (n.category || '')) add('種類', o.category || '未分類', n.category || '未分類');
   if (!!o.prepaid !== !!n.prepaid) add('旅行前', o.prepaid ? 'はい' : 'いいえ', n.prepaid ? 'はい' : 'いいえ');
+  if (!!o.bet !== !!n.bet) add('賭け', o.bet ? 'はい' : 'いいえ', n.bet ? 'はい' : 'いいえ');
   return out;
 }
 
@@ -1921,6 +1967,13 @@ function isMoneyUpdate(l) {
   return ch.length === 0 || ch.some((c) => MONEY_FIELDS.includes(c.label));
 }
 
+// 種類・旅行前・賭けの印だけを変えたもの（お金も中身も変わらない）
+function isLabelOnlyUpdate(l) {
+  if (l.table_name !== 'expenses' || l.action !== 'UPDATE' || !l.old_detail) return false;
+  const ch = expenseChanges(l.old_detail, l.detail || {});
+  return ch.length > 0 && ch.every((c) => ['種類', '旅行前', '賭け'].includes(c.label));
+}
+
 function isMoneyChange(l) {
   if (l.table_name === 'expenses' && l.action === 'UPDATE') return isMoneyUpdate(l);
   if ((l.table_name === 'expenses' || l.table_name === 'payments') && (l.action === 'UPDATE' || l.action === 'DELETE')) return true;
@@ -1951,7 +2004,7 @@ function viewLog() {
   const filter = state.logFilter || 'all';
   const FILTERS = {
     all: () => true,
-    mine: logInvolvesMe,
+    mine: (l) => logInvolvesMe(l) && !isLabelOnlyUpdate(l),
     changes: isMoneyChange,
   };
   const logs = all.filter(FILTERS[filter] || FILTERS.all);
@@ -2275,6 +2328,11 @@ app.addEventListener('submit', (ev) => {
 
 app.addEventListener('change', (ev) => {
   const t = ev.target;
+  // 賭けでは、勝った人を負けた人から外す
+  if ((t.name === 'bet' || t.name === 'payer') && t.closest('#expense-form') && t.form.bet.checked) {
+    const w = t.form.querySelector(`input[name="share"][value="${t.form.payer.value}"]`);
+    if (w) w.checked = false;
+  }
   if (t.closest('#expense-form')) updatePreview();
   if (t.closest('#advance-form')) updateAdvancePreview();
   if (t.name === 'currency' && t.value !== 'JPY') run(fillRate);

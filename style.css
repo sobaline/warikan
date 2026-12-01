@@ -283,8 +283,13 @@ details summary { color: var(--sub); font-size: 0.9rem; cursor: pointer; margin-
 .day { display: flex; justify-content: space-between; align-items: baseline; margin: 20px 2px 0; }
 .day + .list { margin-top: 6px; }
 .tag { display: inline-block; padding: 0 6px; border-radius: 6px; background: var(--bg); color: var(--sub); font-size: 0.75rem; }
-details.more { border-top: 1px solid var(--line); padding-top: 12px; margin-bottom: 8px; }
-details.more > summary { color: var(--accent); font-weight: 600; margin-bottom: 12px; }
+details.more { margin: 4px 0 8px; }
+details.more > summary { display: flex; align-items: center; gap: 10px; list-style: none; cursor: pointer;
+  border: 1.5px solid var(--accent); border-radius: 12px; padding: 12px 14px; margin-bottom: 12px; color: var(--accent); font-weight: 700; }
+details.more > summary::-webkit-details-marker { display: none; }
+details.more > summary .sub { flex: 1; font-weight: 400; font-size: 0.75rem; line-height: 1.4; }
+details.more > summary::after { content: '›'; font-size: 1.3rem; transition: transform 0.25s; }
+details.more[open] > summary::after { transform: rotate(90deg); }
 .radios { display: flex; gap: 16px; margin-bottom: 10px; }
 .fixed-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--text); margin-bottom: 8px; }
 .fixed-row input { width: 140px; margin: 0; }
@@ -486,3 +491,10 @@ main > .seg { margin-bottom: 4px; }
 .sheet, .sheet .card, .confirm-overlay { overscroll-behavior: contain; }
 .sheet { -webkit-overflow-scrolling: touch; }
 .pre-group { margin: 14px 0 0; }
+
+.label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.label-row .label { margin: 0; }
+.check.mini { font-size: 0.85rem; color: var(--accent); font-weight: 600; }
+#expense-form .custom { margin: 10px 0 4px; padding: 10px 12px; border-radius: 12px; background: var(--gray-soft); }
+#amount-box[hidden] { display: none; }
+#custom-preview.total { font-size: 1.05rem; font-weight: 700; color: var(--text); margin: 6px 0 0; }
