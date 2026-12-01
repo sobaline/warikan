@@ -282,7 +282,33 @@ function fixedMap() {
   return map;
 }
 
-const calcOpts = () => ({ settled: settledMap(), fixed: fixedMap() });
+const calcOpts = () => ({ settled: settledMap(), fixed: fixedMap(), bet: betMap() });
+
+// 賭けの勝ち負け（メンバーID → 金額。勝ちはプラス、負けはマイナス）。賭けでなければ null
+function betResult(e) {
+  if (!isBet(e)) return null;
+  const fixed = fixedOf(e);
+  const ids = sharesOf(e.id);
+  if (fixed && [...fixed.values()].some((v) => v < 0)) {
+    return new Map(ids.map((id) => [id, fixed.get(id) || 0]));
+  }
+  // 勝った人が1人の形（勝った人＝立て替えた人、負けた人＝割る人）
+  const total = Math.round(Number(e.jpy_amount));
+  const losers = ids.filter((id) => id !== e.payer_id);
+  const parts = splitExpense(total, e.payer_id, losers, fixed || undefined, e.id);
+  const m = new Map([[e.payer_id, total]]);
+  for (const id of losers) m.set(id, -(parts.get(id) || 0));
+  return m;
+}
+
+function betMap() {
+  const map = new Map();
+  for (const e of state.data.expenses) {
+    const b = betResult(e);
+    if (b) map.set(e.id, b);
+  }
+  return map;
+}
 
 // その支払いで、一人ひとりが負担する金額
 function shareAmounts(e) {
@@ -887,12 +913,16 @@ function expenseRow(e) {
   const time = e.paid_time ? `${e.paid_time.slice(0, 5)}・` : '';
   const cat = e.category ? ` <span class="tag">${esc(e.category)}</span>` : '';
   if (isBet(e)) {
-    const each = shareAmounts(e).get(state.me);
+    const res = betResult(e);
+    const winners = [...res].filter(([, v]) => v > 0).map(([id]) => nameOf(id));
+    const losers = [...res].filter(([, v]) => v < 0).length;
+    const my = res.get(state.me);
+    const myText = my > 0 ? `（あなた +${yen(my)}）` : my < 0 ? `（あなた −${yen(-my)}）` : '';
     return `
     <li class="item" data-act="edit-expense" data-id="${e.id}">
       <div class="main">
-        <div class="title">${esc(e.title)}${stBadge}</div>
-        <div class="sub">${time}${esc(nameOf(e.payer_id))}の勝ち・${n}人が負け${each != null ? `（あなた −${yen(each)}）` : ''} <span class="tag">賭け</span></div>
+        <div class="title">${esc(e.title)}</div>
+        <div class="sub">${time}${esc(winners.join('・'))}の勝ち・${losers}人が負け${myText} <span class="tag">賭け</span></div>
       </div>
       <div class="amt">${yen(e.jpy_amount)}${foreign}</div>
     </li>`;
@@ -1030,6 +1060,7 @@ function viewExpenseForm() {
   const fixed = e ? fixedOf(e) : null;
   const openMore = cur !== 'JPY' || settledIds.length > 0 || !!e?.prepaid || !!e?.bet;
   const bet = !!e?.bet;
+  const betRes = e ? betResult(e) : null;
   // 個別入力で、個別の合計がそのまま支払いの合計になっているときは、合計を自動で出す
   let fixedSum = 0;
   if (fixed) for (const v of fixed.values()) fixedSum += v;
@@ -1047,11 +1078,12 @@ function viewExpenseForm() {
           </div>
           <span class="calc" id="calc-result"></span>
         </label>
-        <label><span id="payer-label">${bet ? '勝った人' : '立て替えた人'}</span>
+        <div class="normal-part" ${bet ? 'hidden' : ''}>
+        <label>立て替えた人
           <select name="payer">${d.members.map((m) => `<option value="${m.id}" ${m.id === (e?.payer_id ?? state.me) ? 'selected' : ''}>${esc(m.name)}</option>`).join('')}</select>
         </label>
         <div class="label-row">
-          <span class="label" id="share-label">${bet ? '負けた人' : '誰の分？'}</span>
+          <span class="label">誰の分？</span>
           <label class="check mini"><input type="checkbox" name="custom_split" ${fixed ? 'checked' : ''}>金額を個別に入力</label>
         </div>
         <div class="checks">
@@ -1065,6 +1097,22 @@ function viewExpenseForm() {
           <p class="hint" id="custom-preview"></p>
         </div>
         <p class="per-person" id="per-person"></p>
+        </div>
+
+        <div class="bet-part" ${bet ? '' : 'hidden'}>
+          <div class="label">勝ち負けと金額</div>
+          ${d.members.map((m) => {
+            const v = betRes?.get(m.id) || 0;
+            return `
+            <div class="bet-row">
+              <span class="bet-name">${esc(m.name)}</span>
+              <label class="pill win"><input type="checkbox" name="win_${m.id}" ${v > 0 ? 'checked' : ''}>勝ち</label>
+              <label class="pill lose"><input type="checkbox" name="lose_${m.id}" ${v < 0 ? 'checked' : ''}>負け</label>
+              <input name="betamt_${m.id}" type="number" inputmode="numeric" min="0" step="1" value="${v ? Math.abs(v) : ''}" placeholder="円">
+            </div>`;
+          }).join('')}
+          <p class="hint" id="bet-preview"></p>
+        </div>
 
         <details class="more" ${openMore ? 'open' : ''}>
           <summary><span>詳細を入力</span><span class="sub">日時・旅行前・種類・通貨・賭け・その場で精算</span></summary>
@@ -1094,11 +1142,13 @@ function viewExpenseForm() {
             <p class="hint" id="jpy-preview"></p>
           </div>
 
+          <div class="settle-part" ${bet ? 'hidden' : ''}>
           <div class="label">その場で精算した人</div>
           <p class="hint">立て替えた人にその場で自分の分を払った人にチェックを入れると、その人の分は最後の精算から外れます。</p>
           <label class="check"><input type="checkbox" id="settle-all">この会計は全員その場で精算済み</label>
           <div class="checks">
             ${d.members.map((m) => `<label class="check"><input type="checkbox" name="settled" value="${m.id}" ${settledIds.includes(m.id) ? 'checked' : ''}>${esc(m.name)}</label>`).join('')}
+          </div>
           </div>
         </details>
 
@@ -1148,6 +1198,44 @@ const formSeed = () => state.view?.id || state.view?.newId || '';
 const formShares = (f) => [...f.querySelectorAll('input[name="share"]:checked')].map((i) => i.value);
 const formCustom = (f) => !!f.custom_split?.checked;
 
+// 賭けの入力を読む。勝ち（または負け）が1人だけなら、その人の金額は相手側の合計にそろえる
+function formBet(f) {
+  const win = [];
+  const lose = [];
+  for (const m of state.data.members) {
+    const input = f.elements[`betamt_${m.id}`];
+    // 自動で入れていた金額は、自動でなくなったら自分で入れた金額に戻す
+    if (input.dataset.auto === '1') {
+      input.value = input.dataset.manual || '';
+      delete input.dataset.auto;
+    }
+    input.readOnly = false;
+    const amt = Math.max(0, Math.round(Number(input.value)) || 0);
+    if (f.elements[`win_${m.id}`].checked) win.push({ id: m.id, amt, input });
+    else if (f.elements[`lose_${m.id}`].checked) lose.push({ id: m.id, amt, input });
+  }
+  const sum = (xs) => xs.reduce((a, x) => a + x.amt, 0);
+  if (win.length === 1 && lose.length) {
+    win[0].amt = sum(lose);
+    win[0].input.value = win[0].amt || '';
+    win[0].input.readOnly = true;
+    win[0].input.dataset.auto = '1';
+  } else if (lose.length === 1 && win.length > 1) {
+    lose[0].amt = sum(win);
+    lose[0].input.value = lose[0].amt || '';
+    lose[0].input.readOnly = true;
+    lose[0].input.dataset.auto = '1';
+  }
+  const res = new Map([...win.map((x) => [x.id, x.amt]), ...lose.map((x) => [x.id, -x.amt])]);
+  const w = sum(win);
+  const l = sum(lose);
+  let error = '';
+  if (!win.length || !lose.length) error = '勝った人と負けた人を選んでください';
+  else if ([...win, ...lose].some((x) => !x.amt)) error = '金額を入れてください';
+  else if (w !== l) error = `勝ちの合計 ${yen(w)} と負けの合計 ${yen(l)} が合っていません`;
+  return { res, win: w, lose: l, winners: win.map((x) => x.id), error };
+}
+
 function formFixed(f, shares) {
   const map = new Map();
   for (const id of shares) {
@@ -1172,14 +1260,29 @@ function updatePreview() {
   else if (raw && Number.isNaN(evalAmount(raw))) calc.textContent = '数字で入力してください';
   else if (cur === 'JPY' && raw && !Number.isInteger(evalAmount(raw))) calc.textContent = '円は1円単位で入力してください';
   else calc.textContent = '';
+  // ＋を入れた直後は、もう1回押すと×になることがわかるよう、ボタンを×にする
+  const plusBtn = f.querySelector('[data-act="amount-plus"]');
+  const toTimes = /[+＋]$/.test(raw);
+  plusBtn.textContent = toTimes ? '×' : '＋';
+  plusBtn.setAttribute('aria-label', toTimes ? '×（掛け算）に変える' : '＋を入れる');
   const rate = Number(f.rate.value);
   if (f.jpy_actual.value !== '') p.textContent = `精算には ${yen(f.jpy_actual.value)} を使います（確定）`;
   else if (amount && rate) p.textContent = `仮の円額：${yen(amount * rate)}（明細の金額がわかったら上に入力）`;
   else p.textContent = '';
 
   const bet = f.bet.checked;
-  document.getElementById('payer-label').textContent = bet ? '勝った人' : '立て替えた人';
-  document.getElementById('share-label').textContent = bet ? '負けた人' : '誰の分？';
+  f.querySelector('.normal-part').hidden = bet;
+  f.querySelector('.bet-part').hidden = !bet;
+  f.querySelector('.settle-part').hidden = bet;
+  if (bet) {
+    document.getElementById('amount-box').hidden = true;
+    const b = formBet(f);
+    f.amount.value = String(b.win);
+    const bp = document.getElementById('bet-preview');
+    bp.classList.toggle('error', !!b.error && (b.win > 0 || b.lose > 0));
+    bp.textContent = b.error || `勝ち 合計 ${yen(b.win)} ／ 負け 合計 ${yen(b.lose)}`;
+    return;
+  }
   const shares = formShares(f);
   const custom = formCustom(f);
   f.querySelector('.custom').hidden = !custom;
@@ -1203,14 +1306,6 @@ function updatePreview() {
     pp.textContent = '';
     cp.textContent = auto ? '合計 0円' : '';
     return;
-  }
-  if (bet) {
-    const losers = shares.filter((id) => id !== f.payer.value);
-    if (!losers.length) pp.textContent = '負けた人を選んでください';
-    else if (!custom && jpy % losers.length === 0) pp.textContent = `負けた${losers.length}人が ${nameOf(f.payer.value)} に1人 ${yen(jpy / losers.length)} 払います`;
-    else if (!custom) pp.textContent = `負けた${losers.length}人が ${nameOf(f.payer.value)} に合計 ${yen(jpy)} 払います`;
-    else pp.textContent = '';
-    if (!custom) { cp.textContent = ''; return; }
   }
   if (!custom) {
     if (shares.length === 1 && shares[0] === f.payer.value) {
@@ -1270,12 +1365,13 @@ async function fillRate() {
 
 async function saveExpense(f) {
   const bet = f.bet.checked;
-  // 賭けでは、勝った人は負けた人に入れない
-  const shares = formShares(f).filter((id) => !bet || id !== f.payer.value);
-  if (!shares.length) return toast(bet ? '負けた人を1人以上選んでください' : '誰の分かを1人以上選んでください');
+  const b = bet ? formBet(f) : null;
+  if (b?.error) return toast(b.error);
+  const shares = bet ? [...b.res.keys()] : formShares(f);
+  if (!shares.length) return toast('誰の分かを1人以上選んでください');
   const title = f.title.value.trim();
-  const amount = evalAmount(f.amount.value);
-  const currency = f.currency.value;
+  const amount = bet ? b.win : evalAmount(f.amount.value);
+  const currency = bet ? 'JPY' : f.currency.value;
   if (!title) return toast('「何に」を入れてください');
   if (Number.isNaN(amount) || amount < 0) return toast('金額を正しく入力してください');
   if (!amount && formCustom(f)) return toast('1人ずつの金額を入れてください');
@@ -1296,15 +1392,16 @@ async function saveExpense(f) {
     }
   }
 
-  const custom = formCustom(f);
-  const fixed = custom ? formFixed(f, shares) : new Map();
+  // 賭けは、一人ひとりの勝ち負けを符号つきの個別金額として残す
+  const custom = bet || formCustom(f);
+  const fixed = bet ? b.res : custom ? formFixed(f, shares) : new Map();
   let fixedSum = 0;
   for (const v of fixed.values()) fixedSum += v;
-  if (fixedSum > jpy) return toast('個別の金額の合計が、支払いの合計を超えています');
+  if (!bet && fixedSum > jpy) return toast('個別の金額の合計が、支払いの合計を超えています');
 
   const row = {
     group_id: state.gid,
-    payer_id: f.payer.value,
+    payer_id: bet ? b.winners[0] : f.payer.value,
     title,
     amount,
     currency,
@@ -1358,7 +1455,7 @@ async function saveExpense(f) {
     expense_id: id,
     member_id: m,
     group_id: state.gid,
-    settled: settled.includes(m) && m !== row.payer_id,
+    settled: !bet && settled.includes(m) && m !== row.payer_id,
     fixed_amount: custom ? fixed.get(m) : null,
   }))));
   state.view = null;
@@ -1664,6 +1761,10 @@ function viewPerson() {
   const related = sortedExpenses().filter((e) => e.payer_id === id || sharesOf(e.id).includes(id)).map((e) => {
     const ids2 = sharesOf(e.id);
     const total = Math.round(Number(e.jpy_amount));
+    if (isBet(e)) {
+      const v = betResult(e).get(id) || 0;
+      return `<li class="item"><div class="main">${esc(e.title)} <span class="tag">賭け</span><div class="sub">${dayLabel(e.paid_at)}</div></div><div class="amt small">${v > 0 ? `勝ち +${yen(v)}` : `負け −${yen(-v)}`}</div></li>`;
+    }
     const n = ids2.length;
     const mine = ids2.includes(id) ? shareAmounts(e).get(id) : 0;
     const parts = [];
@@ -1684,6 +1785,7 @@ function viewPerson() {
           ${line('その場で受け取った分', b.spotGot, '−')}
           ${line('渡したお金（送金・前払い・貸した）', b.sent, '+')}
           ${line('受け取ったお金（送金・前払い・借りた）', b.received, '−')}
+          ${b.bet ? line('賭けの勝ち負け', Math.abs(b.bet), b.bet > 0 ? '+' : '−') : ''}
           <tr class="total"><td>差し引き</td><td class="num">${net}</td></tr>
         </table>
         <h3>関わった支払い</h3>
@@ -2328,10 +2430,10 @@ app.addEventListener('submit', (ev) => {
 
 app.addEventListener('change', (ev) => {
   const t = ev.target;
-  // 賭けでは、勝った人を負けた人から外す
-  if ((t.name === 'bet' || t.name === 'payer') && t.closest('#expense-form') && t.form.bet.checked) {
-    const w = t.form.querySelector(`input[name="share"][value="${t.form.payer.value}"]`);
-    if (w) w.checked = false;
+  // 勝ちと負けは、どちらか一方だけ
+  if (t.checked && /^(win|lose)_/.test(t.name)) {
+    const other = t.form.elements[t.name.replace(/^(win|lose)_/, (x) => (x === 'win_' ? 'lose_' : 'win_'))];
+    if (other) other.checked = false;
   }
   if (t.closest('#expense-form')) updatePreview();
   if (t.closest('#advance-form')) updateAdvancePreview();
@@ -2381,6 +2483,7 @@ window.addEventListener('pagehide', saveDraft);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveDraft(); });
 
 app.addEventListener('input', (ev) => {
+  if (/^betamt_/.test(ev.target.name || '')) ev.target.dataset.manual = ev.target.value;
   if (ev.target.closest('#advance-form')) updateAdvancePreview();
   if (ev.target.closest('#expense-form')) updatePreview();
 });

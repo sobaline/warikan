@@ -53,16 +53,23 @@ export function splitExpense(total, payerId, memberIds, fixed = new Map(), seed 
 // sent・received：送金や貸し借りで渡した・受け取った / net：差し引き（プラス＝受け取る、マイナス＝払う）
 // opts.settled：支払いID → その場で払い済みの人の集合
 // opts.fixed：支払いID → （メンバーID → 個別金額）
+// opts.bet：賭けの支払いID → （メンバーID → 勝ち負けの金額。勝ちはプラス、負けはマイナス）
 export function computeBreakdown(memberIds, expenses, sharesByExpense, payments, opts = {}) {
   const settledByExpense = opts.settled || new Map();
   const fixedByExpense = opts.fixed || new Map();
-  const blank = () => ({ paid: 0, owed: 0, spotGave: 0, spotGot: 0, sent: 0, received: 0, net: 0 });
+  const betByExpense = opts.bet || new Map();
+  const blank = () => ({ paid: 0, owed: 0, spotGave: 0, spotGot: 0, sent: 0, received: 0, bet: 0, net: 0 });
   const r = new Map(memberIds.map((id) => [id, blank()]));
   const get = (id) => {
     if (!r.has(id)) r.set(id, blank());
     return r.get(id);
   };
   for (const e of expenses) {
+    const bet = betByExpense.get(e.id);
+    if (bet) {
+      for (const [id, v] of bet) get(id).bet += v;
+      continue;
+    }
     const ids = sharesByExpense.get(e.id) || [];
     if (ids.length === 0) continue;
     const total = Math.round(Number(e.jpy_amount));
@@ -81,7 +88,7 @@ export function computeBreakdown(memberIds, expenses, sharesByExpense, payments,
     get(p.to_member_id).received += Number(p.amount);
   }
   for (const v of r.values()) {
-    v.net = v.paid - v.owed + v.spotGave - v.spotGot + v.sent - v.received;
+    v.net = v.paid - v.owed + v.spotGave - v.spotGot + v.sent - v.received + v.bet;
   }
   return r;
 }

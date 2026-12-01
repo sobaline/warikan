@@ -498,3 +498,14 @@ main > .seg { margin-bottom: 4px; }
 #expense-form .custom { margin: 10px 0 4px; padding: 10px 12px; border-radius: 12px; background: var(--gray-soft); }
 #amount-box[hidden] { display: none; }
 #custom-preview.total { font-size: 1.05rem; font-weight: 700; color: var(--text); margin: 6px 0 0; }
+
+.bet-part[hidden], .normal-part[hidden], .settle-part[hidden] { display: none; }
+.bet-row { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.bet-row .bet-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bet-row input[type="number"] { width: 96px; margin: 0; }
+.bet-row input[readonly] { opacity: 0.7; }
+.pill { position: relative; margin: 0; padding: 7px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 0.85rem; color: var(--sub); cursor: pointer; white-space: nowrap; }
+.pill input { position: absolute; opacity: 0; pointer-events: none; }
+.pill.win:has(input:checked) { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 700; }
+.pill.lose:has(input:checked) { background: var(--minus); border-color: var(--minus); color: #fff; font-weight: 700; }
+#bet-preview.error { color: var(--minus); }
