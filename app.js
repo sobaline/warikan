@@ -254,7 +254,9 @@ function settledStatus(e) {
   return done >= others.length ? 'all' : 'some';
 }
 
-const CATEGORIES = ['食事', '交通', '宿', '観光・遊び', 'その他'];
+const CATEGORIES = ['食事', '交通', '宿', '観光・遊び', 'お土産', 'その他'];
+// 家計簿の色（種類ごと。明るい画面でも暗い画面でも見える中間の色）
+const CAT_COLORS = { 食事: '#D85A30', 交通: '#378ADD', 宿: '#7F77DD', '観光・遊び': '#1D9E75', お土産: '#D4537E', その他: '#888780', 未分類: '#B4B2A9' };
 const PAGE_SIZE = 5;      // 支払い一覧で最初に出す件数
 const PAGE_STEP = 10;     // 「もっと見る」で増やす件数
 const LOG_PAGE = 20;      // ログで最初に出す件数
@@ -841,17 +843,8 @@ function viewExpenses() {
 
   // 新しいものから決まった件数だけ出し、残りは「もっと見る」で出す
   const limit = state.showCount || PAGE_SIZE;
-  const pre = sort === 'amount' ? [] : list.filter((e) => e.prepaid);
-  const trip = pre.length ? list.filter((e) => !e.prepaid) : list;
+  const trip = list;
   const visible = trip.slice(0, limit);
-  const preBox = pre.length ? `
-    <details class="adv-group pre-group" data-key="prepaid">
-      <summary>
-        <span class="main"><b>旅行前の支払い</b><span class="sub">（${pre.length}件）</span></span>
-        <span class="sub">あなた ${yen(pre.reduce((sum, e) => sum + mine(e), 0))}</span>
-      </summary>
-      <ul class="list">${pre.map(expenseRow).join('')}</ul>
-    </details>` : '';
   let body;
   if (sort === 'amount') {
     body = `<ul class="list">${visible.map(expenseRow).join('')}</ul>`;
@@ -873,7 +866,6 @@ function viewExpenses() {
         <ul class="list">${g.items.map(expenseRow).join('')}</ul>`;
     }).join('');
   }
-  body = preBox + body;
   const rest = trip.length - visible.length;
   const more = rest > 0
     ? `<button class="btn ghost wide more-btn" data-act="show-more">もっと見る（残り${rest}件）</button>`
@@ -911,7 +903,8 @@ function expenseRow(e) {
     : total % n === 0 ? `1人${yen(total / n)}`
       : myShare != null ? `あなた ${yen(myShare)}` : `1人${perPerson(total, n)}`;
   const time = e.paid_time ? `${e.paid_time.slice(0, 5)}・` : '';
-  const cat = e.category ? ` <span class="tag">${esc(e.category)}</span>` : '';
+  const cat = (e.category ? ` <span class="tag">${esc(e.category)}</span>` : '')
+    + (e.prepaid ? ` <span class="tag">旅行前${e.used_at ? `・${dayLabel(e.used_at)}に使う` : ''}</span>` : '');
   if (isBet(e)) {
     const res = betResult(e);
     const winners = [...res].filter(([, v]) => v > 0).map(([id]) => nameOf(id));
@@ -1123,6 +1116,9 @@ function viewExpenseForm() {
             <label class="grow">時間<input name="paid_time" type="time" value="${esc(e ? (e.paid_time ?? '').slice(0, 5) : nowTime())}"></label>
           </div>
           <label class="check"><input type="checkbox" name="prepaid" ${e?.prepaid ? 'checked' : ''}>旅行前に払った支払い（航空券・ホテルなど）</label>
+          <label class="use-date" ${e?.prepaid ? '' : 'hidden'}>使う日（家計簿ではこの日に入ります。空欄なら「旅行前」にまとめます）
+            <input name="used_at" type="date" value="${esc(e?.used_at ?? '')}">
+          </label>
           <label class="check"><input type="checkbox" name="bet" ${bet ? 'checked' : ''}>賭け・ゲームの勝ち負け（合計・家計簿に入れない）</label>
           <label>種類
             <select name="category">
@@ -1411,7 +1407,9 @@ async function saveExpense(f) {
   for (const v of fixed.values()) fixedSum += v;
   if (!bet && fixedSum > jpy) return toast('個別の金額の合計が、支払いの合計を超えています');
 
+  const settledIds = bet ? [] : [...f.querySelectorAll('input[name="settled"]:checked')].map((i) => i.value);
   const row = {
+    shares_text: sharesText(shares, custom ? fixed : null, bet, settledIds.filter((m) => m !== (bet ? b.winners[0] : f.payer.value))),
     group_id: state.gid,
     payer_id: bet ? b.winners[0] : f.payer.value,
     title,
@@ -1424,6 +1422,7 @@ async function saveExpense(f) {
     paid_time: f.paid_time.value || null,
     category: f.category.value || null,
     prepaid: f.prepaid.checked,
+    used_at: f.prepaid.checked && f.used_at.value ? f.used_at.value : null,
     bet,
   };
 
@@ -1438,7 +1437,7 @@ async function saveExpense(f) {
   if (state.view.id && state.view.snapshot) {
     const before = state.view.snapshot;
     const latest = expenseSnapshot(state.view.id);
-    const keys = ['title', 'amount', 'currency', 'rate', 'jpy_amount', 'jpy_confirmed', 'payer_id', 'paid_at', 'paid_time', 'category', 'prepaid', 'bet'];
+    const keys = ['title', 'amount', 'currency', 'rate', 'jpy_amount', 'jpy_confirmed', 'payer_id', 'paid_at', 'paid_time', 'category', 'prepaid', 'used_at', 'bet'];
     const rowChanged = keys.some((k) => String(before.row[k] ?? '') !== String(latest.row[k] ?? ''));
     if (rowChanged || before.shares !== latest.shares) {
       const what = rowChanged ? expenseDiff(before.row, latest.row) : '割る人などを変更';
@@ -1680,51 +1679,49 @@ function viewMine() {
     .filter((x) => x.v > 0);
   const total = items.reduce((sum, x) => sum + x.v, 0);
   const personal = items.filter((x) => isPersonal(x.e)).reduce((sum, x) => sum + x.v, 0);
+  const catOf = (e) => e.category || '未分類';
+  const CAT_ORDER = [...CATEGORIES, '未分類'];
+  const sum = (xs) => xs.reduce((a, x) => a + x.v, 0);
 
-  const sumBy = (key) => {
-    const m = new Map();
-    for (const x of items) m.set(key(x.e), (m.get(key(x.e)) || 0) + x.v);
-    return m;
+  // 種類ごとの合計（多い順）
+  const byCat = (xs) => CAT_ORDER.map((c) => [c, sum(xs.filter((x) => catOf(x.e) === c))])
+    .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  // 種類の割合を色分けした横棒
+  const stack = (xs) => {
+    const t = sum(xs) || 1;
+    return `<span class="stack">${byCat(xs).map(([c, v]) => `<span style="width:${(v / t) * 100}%;background:${CAT_COLORS[c]}"></span>`).join('')}</span>`;
   };
-  const bars = (m, order, label) => {
-    const max = Math.max(...m.values(), 1);
-    return order.filter((k) => m.has(k)).map((k) => `
-      <li class="bar-row">
-        <span class="bar-label">${esc(label(k))}</span>
-        <span class="bar"><span style="width:${Math.max(2, Math.round((m.get(k) / max) * 100))}%"></span></span>
-        <span class="bar-val">${yen(m.get(k))}</span>
-      </li>`).join('');
-  };
-  const byCat = sumBy((e) => e.category || '未分類');
-  const byDay = sumBy((e) => (e.prepaid ? 'prepaid' : e.paid_at));
-  const days = [...byDay.keys()].filter((k) => k !== 'prepaid').sort();
+  const dot = (c) => `<span class="dot" style="background:${CAT_COLORS[c]}"></span>`;
 
-  // 種類ごとに、最初は金額だけを見せて閉じておく
-  const maxCat = Math.max(...byCat.values(), 1);
-  const genres = [...CATEGORIES, '未分類'].filter((k) => byCat.has(k)).map((k) => {
-    const its = items.filter((x) => (x.e.category || '未分類') === k);
+  // 旅行前の支払いは「使う日」に入れる。使う日がなければ「旅行前」にまとめる
+  const dayOf = (e) => (e.prepaid ? e.used_at || 'prepaid' : e.paid_at);
+  const dates = [...new Set(items.map((x) => dayOf(x.e)).filter((k) => k !== 'prepaid'))].sort();
+  const dayKeys = [...(items.some((x) => dayOf(x.e) === 'prepaid') ? ['prepaid'] : []), ...dates.reverse()];
+
+  // 日ごと：開くと、種類の見出しごとに明細が並ぶ
+  const dayGroups = dayKeys.map((d) => {
+    const its = items.filter((x) => dayOf(x.e) === d);
+    const body = byCat(its).map(([c, v]) => `
+      <div class="kb-cat"><span>${dot(c)}${esc(c)}</span><b>${yen(v)}</b></div>
+      <ul class="list">${its.filter((x) => catOf(x.e) === c).map(mineRow).join('')}</ul>`).join('');
     return `
-      <details class="genre" data-key="genre:${esc(k)}">
+      <details class="kb-day" data-key="day:${esc(d)}">
         <summary>
-          <span class="g-name">${esc(k)}<span class="sub">（${its.length}件）</span></span>
-          <span class="bar"><span style="width:${Math.max(2, Math.round((byCat.get(k) / maxCat) * 100))}%"></span></span>
-          <span class="g-val">${yen(byCat.get(k))}</span>
+          <span class="kb-head"><span class="g-name">${d === 'prepaid' ? '旅行前' : dayLabel(d)}<span class="sub">（${its.length}件）</span></span><b>${yen(sum(its))}</b></span>
+          ${stack(its)}
         </summary>
-        <ul class="list">${its.map(mineRow).join('')}</ul>
+        <div class="kb-body">${body}</div>
       </details>`;
   }).join('');
 
-  // 日ごとにも、最初は金額だけを見せて閉じておく
-  const maxDay = Math.max(...byDay.values(), 1);
-  const dayKeys = [...(byDay.has('prepaid') ? ['prepaid'] : []), ...[...days].reverse()];
-  const dayGroups = dayKeys.map((d) => {
-    const its = items.filter((x) => (d === 'prepaid' ? x.e.prepaid : !x.e.prepaid && x.e.paid_at === d));
+  // 旅行全体の種類別（折りたたみ）。種類を開くと明細
+  const catGroups = byCat(items).map(([c, v]) => {
+    const its = items.filter((x) => catOf(x.e) === c);
     return `
-      <details class="genre" data-key="day:${esc(d)}">
+      <details class="genre" data-key="genre:${esc(c)}">
         <summary>
-          <span class="g-name">${d === 'prepaid' ? '旅行前' : dayLabel(d)}<span class="sub">（${its.length}件）</span></span>
-          <span class="bar"><span style="width:${Math.max(2, Math.round((byDay.get(d) / maxDay) * 100))}%"></span></span>
-          <span class="g-val">${yen(byDay.get(d))}</span>
+          <span class="g-name">${dot(c)}${esc(c)}<span class="sub">（${its.length}件）</span></span>
+          <span class="g-val">${yen(v)}</span>
         </summary>
         <ul class="list">${its.map(mineRow).join('')}</ul>
       </details>`;
@@ -1735,7 +1732,7 @@ function viewMine() {
     <li class="item" data-act="edit-expense" data-id="${e.id}">
       <div class="main">
         <div class="title">${esc(e.title)}${isPersonal(e) ? ' <span class="tag">個人</span>' : ''}</div>
-        <div class="sub">${dayLabel(e.paid_at)}${e.paid_time ? ` ${e.paid_time.slice(0, 5)}` : ''}${isPersonal(e) ? '' : `・${yen(e.jpy_amount)}のうち`}</div>
+        <div class="sub">${e.paid_time && !e.prepaid ? `${e.paid_time.slice(0, 5)}・` : ''}${isPersonal(e) ? '自分の買い物' : `${yen(e.jpy_amount)}のうち`}</div>
       </div>
       <div class="amt">${yen(v)}</div>
     </li>`;
@@ -1749,11 +1746,14 @@ function viewMine() {
         <div class="mine-total"><b>${yen(total)}</b>
           <span class="sub">割り勘 ${yen(total - personal)} ／ 自分の買い物 ${yen(personal)}</span></div>
         ${items.length ? `
-          <h3>種類別</h3>
-          <div class="genres">${genres}</div>
-          <p class="hint">種類を押すと明細が開きます。種類は、支払いを開いて「詳細」から付けたり変えたりできます。</p>
+          ${stack(items)}
+          <details class="genre kb-cats" data-key="kb-cats">
+            <summary><span class="g-name">種類別の合計</span><span class="kb-legend">${byCat(items).slice(0, 3).map(([c]) => `${dot(c)}${esc(c)}`).join(' ')}</span></summary>
+            <div class="genres">${catGroups}</div>
+          </details>
           <h3>日別</h3>
-          <div class="genres">${dayGroups}</div>` : '<p class="empty">まだありません</p>'}
+          <div class="genres">${dayGroups}</div>
+          <p class="hint">日を押すと、種類ごとの明細が開きます。種類は、支払いを開いて「詳細を入力」から付けたり変えたりできます。</p>` : '<p class="empty">まだありません</p>'}
         <button class="btn ghost wide" data-act="close">閉じる</button>
       </div>
     </div>`;
@@ -1926,7 +1926,7 @@ async function restoreFromLog(logId, quiet = false) {
     if (!d.members.some((m) => m.id === r.payer_id)) return toast('立て替えた人がもういないため戻せません');
     if (!quiet && !await askConfirm(`支払い「${r.title}」（${yen(r.jpy_amount)}）を元に戻しますか？`, { ok: '元に戻す' })) return;
     const row = {};
-    for (const k of ['id', 'group_id', 'payer_id', 'title', 'amount', 'currency', 'rate', 'jpy_amount', 'jpy_confirmed', 'receipt_path', 'paid_at', 'paid_time', 'category', 'prepaid', 'bet', 'created_at']) {
+    for (const k of ['id', 'group_id', 'payer_id', 'title', 'amount', 'currency', 'rate', 'jpy_amount', 'jpy_confirmed', 'receipt_path', 'paid_at', 'paid_time', 'category', 'prepaid', 'used_at', 'bet', 'shares_text', 'created_at']) {
       if (k in r) row[k] = r[k];
     }
     await check(state.db.from('expenses').insert(row));
@@ -2005,8 +2005,23 @@ function expenseChanges(o, n) {
   if ((o.paid_time || '') !== (n.paid_time || '')) add('時間', (o.paid_time || 'なし').slice(0, 5), (n.paid_time || 'なし').slice(0, 5));
   if ((o.category || '') !== (n.category || '')) add('種類', o.category || '未分類', n.category || '未分類');
   if (!!o.prepaid !== !!n.prepaid) add('旅行前', o.prepaid ? 'はい' : 'いいえ', n.prepaid ? 'はい' : 'いいえ');
+  if ((o.used_at || '') !== (n.used_at || '') && ('used_at' in n)) add('使う日', o.used_at || 'なし', n.used_at || 'なし');
   if (!!o.bet !== !!n.bet) add('賭け', o.bet ? 'はい' : 'いいえ', n.bet ? 'はい' : 'いいえ');
+  // 割る人の記録がない古い支払いは、比べられないので出さない
+  if (o.shares_text && n.shares_text && o.shares_text !== n.shares_text) add('割る人', o.shares_text, n.shares_text);
   return out;
+}
+
+// 誰の分・個別の金額・勝ち負けを、ログ用の短い文章にする
+function sharesText(ids, fixed, bet, settled) {
+  const order = state.data.members.map((m) => m.id).filter((id) => ids.includes(id));
+  const parts = order.map((id) => {
+    const v = fixed?.get(id);
+    if (bet) return `${nameOf(id)} ${v > 0 ? '勝ち' : '負け'}${yen(Math.abs(v))}`;
+    return v != null ? `${nameOf(id)} ${yen(v)}` : nameOf(id);
+  });
+  const spot = settled.length ? `（その場で精算：${settled.map(nameOf).join('・')}）` : '';
+  return parts.join('・') + spot;
 }
 
 function expenseDiff(o, n) {
@@ -2074,18 +2089,18 @@ function canRestore(l) {
 // その前ぶれになりうる「確定の取り消し」「暗証番号のリセット」だけを入れる
 // 支払いの変更が、お金に関わるものか。
 // 種類・名前・日付・時間だけの変更は入れない。見える項目に変化がない変更は「割る人」などの変更なので入れる
-const MONEY_FIELDS = ['金額', '元の金額', '立て替えた人'];
+const MONEY_FIELDS = ['金額', '元の金額', '立て替えた人', '割る人', '賭け'];
 function isMoneyUpdate(l) {
   if (l.table_name !== 'expenses' || l.action !== 'UPDATE' || !l.old_detail) return true;
   const ch = expenseChanges(l.old_detail, l.detail || {});
   return ch.length === 0 || ch.some((c) => MONEY_FIELDS.includes(c.label));
 }
 
-// 種類・旅行前・賭けの印だけを変えたもの（お金も中身も変わらない）
+// 種類・旅行前の印だけを変えたもの（お金も中身も変わらない）
 function isLabelOnlyUpdate(l) {
   if (l.table_name !== 'expenses' || l.action !== 'UPDATE' || !l.old_detail) return false;
   const ch = expenseChanges(l.old_detail, l.detail || {});
-  return ch.length > 0 && ch.every((c) => ['種類', '旅行前', '賭け'].includes(c.label));
+  return ch.length > 0 && ch.every((c) => ['種類', '旅行前', '使う日'].includes(c.label));
 }
 
 function isMoneyChange(l) {
@@ -2442,6 +2457,7 @@ app.addEventListener('submit', (ev) => {
 
 app.addEventListener('change', (ev) => {
   const t = ev.target;
+  if (t.name === 'prepaid' && t.closest('#expense-form')) t.form.querySelector('.use-date').hidden = !t.checked;
   // 勝ちと負けは、どちらか一方だけ
   if (t.checked && /^(win|lose)_/.test(t.name)) {
     const other = t.form.elements[t.name.replace(/^(win|lose)_/, (x) => (x === 'win_' ? 'lose_' : 'win_'))];
