@@ -671,8 +671,54 @@ function sinceLastChanges() {
     lsSet(seenKey(), latestLogTime());
     return [];
   }
-  return state.data.logs.filter((l) => new Date(l.created_at) > new Date(seen) && isNoticeWorthy(l));
+  const after = state.data.logs.filter((l) => new Date(l.created_at) > new Date(seen));
+  return mergeSameRecord(after.filter(isNoticeWorthy), after);
 }
+
+// 同じ支払い（送金など）を続けて何回も変えたときは、お知らせでは1件にまとめる。
+// 最初の状態 → 最後の状態 の差だけを出す（ログには1回ずつ残る）
+function mergeSameRecord(worthy, after) {
+  const keyOf = (l) => (l.table_name === 'expenses' || l.table_name === 'payments') && (l.detail || l.old_detail)?.id
+    ? `${l.table_name}:${(l.detail || l.old_detail).id}` : null;
+  const out = [];
+  const done = new Set();
+  for (const l of worthy) {
+    const k = keyOf(l);
+    if (!k) { out.push(l); continue; }
+    if (done.has(k)) continue;
+    done.add(k);
+    // ほかの人がこの記録にしたことを、古い順に並べる（ログは新しい順）
+    const all = after.filter((x) => keyOf(x) === k && x.member_id !== state.me).reverse();
+    if (all.length === 1) { out.push(l); continue; }
+    const first = all[0];
+    const last = all[all.length - 1];
+    const names = [...new Set(all.map((x) => x.member_id))];
+    const merged = { ...last, merged: all.length, merged_members: names };
+    if (all.some((x) => x.action === 'DELETE')) {
+      // 最後に消された：削除として出す（追加してすぐ消したものも削除として残す）
+      merged.action = 'DELETE';
+      merged.detail = all.find((x) => x.action === 'DELETE').detail;
+    } else if (first.action === 'INSERT') {
+      // 追加してから直した：最後の内容で「追加」として出す
+      merged.action = 'INSERT';
+      merged.detail = last.detail;
+    } else {
+      merged.action = 'UPDATE';
+      merged.old_detail = first.old_detail;
+      merged.detail = last.detail;
+      // 変えてから元に戻したときも、お知らせは出す（「確認した」を押す前に一度見ていた人がいるかもしれないため）
+      const o = merged.old_detail || {};
+      if (l.table_name === 'expenses' && o.shares_text && o.shares_text === merged.detail?.shares_text
+        && !expenseChanges(o, merged.detail || {}).length) {
+        merged.reverted = expenseDiff(first.old_detail || {}, first.detail || {});
+      }
+    }
+    out.push(merged);
+  }
+  return out;
+}
+
+const whoOf = (l) => (l.merged_members || [l.member_id]).map((id) => (id ? nameOf(id) : '不明')).join('・');
 
 function viewSinceLast() {
   const ch = sinceLastChanges();
@@ -681,7 +727,7 @@ function viewSinceLast() {
   return `
     <div class="since">
       <b>前回から、あなたに関わる変更が${ch.length}件あります</b>
-      <ul>${show.map((l) => `<li>${esc(describeLog(l))}<span class="sub">（${esc(l.member_id ? nameOf(l.member_id) : '不明')}・${fmtTime(l.created_at)}）</span></li>`).join('')}</ul>
+      <ul>${show.map((l) => `<li>${esc(describeLog(l))}<span class="sub">（${esc(whoOf(l))}・${fmtTime(l.created_at)}${l.merged ? `・${l.merged}回分をまとめて表示` : ''}）</span></li>`).join('')}</ul>
       ${ch.length > show.length ? `<p class="sub">ほか${ch.length - show.length}件</p>` : ''}
       <div class="since-btns">
         <button class="btn small" data-act="since-log">ログで見る</button>
@@ -2043,6 +2089,7 @@ function describeLog(l) {
       }
       return `メンバーを${A}：${r.name}`;
     case 'expenses':
+      if (l.reverted) return `支払い「${r.title}」を一度変更して、元に戻した（途中：${l.reverted}）`;
       if (l.action === 'UPDATE' && l.old_detail) return `支払い「${r.title}」を変更：${expenseDiff(l.old_detail, r)}`;
       return `支払いを${A}：${r.title}（${yen(r.jpy_amount)}）`;
     case 'payments': {
