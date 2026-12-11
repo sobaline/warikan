@@ -1,6 +1,7 @@
 :root {
   --bg: #f5f5f4;
   --card: #ffffff;
+  --warn-soft: #fff4d6;
   --text: #1c1917;
   --sub: #78716c;
   --line: #e7e5e4;
@@ -393,6 +394,7 @@ main > .seg { margin-bottom: 4px; }
   :root {
     --bg: #121212;
     --card: #1e1e1e;
+    --warn-soft: #3a3012;
     --text: #ececec;
     --sub: #a8a29e;
     --line: #2e2e2e;
@@ -533,3 +535,31 @@ main > .seg { margin-bottom: 4px; }
 .kb-body { padding: 0 8px 8px; }
 .kb-cat { display: flex; justify-content: space-between; font-size: 0.9rem; padding: 8px 6px 4px; }
 .kb-body .list { margin-bottom: 4px; }
+
+/* まとめて貼り付けて登録 */
+.imp-open { margin-top: 4px; font-size: 0.85rem; }
+#imp-text { width: 100%; font-family: ui-monospace, monospace; font-size: 0.8rem; margin: 8px 0; }
+.error-text { color: var(--minus); font-size: 0.85rem; margin: 6px 0; }
+.imp-errors { background: var(--gray-soft); border-left: 3px solid var(--minus); border-radius: 0; padding: 8px 12px; margin: 8px 0; font-size: 0.85rem; }
+.imp-errors ul { margin: 4px 0 0; padding-left: 1.2em; }
+.imp-maps { border: 1.5px solid var(--accent); border-radius: 12px; padding: 10px 12px; margin: 10px 0; }
+.imp-map { display: block; margin-top: 8px; font-size: 0.9rem; }
+.imp-bulk { display: grid; gap: 6px; margin: 10px 0; }
+.imp-bulk .row { display: flex; gap: 6px; align-items: center; }
+.imp-bulk input[type="date"] { flex: 1; margin: 0; }
+.imp-row { display: flex; align-items: center; gap: 8px; }
+.imp-row .check { margin: 0; padding: 0; border: 0; background: none; }
+.imp-row .main { flex: 1; min-width: 0; }
+.imp-row.provisional { background: var(--warn-soft, #fff4d6); }
+.imp-diff { color: var(--accent); }
+.badge.warn { background: #f3c64d; color: #5a4300; }
+.imp-actions { position: sticky; bottom: 0; background: var(--card); padding-top: 8px; }
+.imp-actions .btn { white-space: normal; min-width: 0; }
+.imp-actions .grow { flex: 1; }
+.imp-remembered { margin: 8px 0; }
+.imp-remembered > summary { grid-template-columns: auto 1fr 1em; }
+.imp-remembered > summary::after { grid-column: 3; }
+.imp-remembered .sub { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.imp-remembered-body { padding: 0 12px 10px; }
+.imp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.imp-head h2 { margin: 0; }

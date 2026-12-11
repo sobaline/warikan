@@ -672,7 +672,41 @@ function sinceLastChanges() {
     return [];
   }
   const after = state.data.logs.filter((l) => new Date(l.created_at) > new Date(seen));
-  return mergeSameRecord(after.filter(isNoticeWorthy), after);
+  const { batches, rest } = splitImportBatches(after);
+  const worthyBatches = batches.filter((b) => b.logs.some(isNoticeWorthy));
+  const restLogs = rest.filter(isNoticeWorthy);
+  return [...worthyBatches.map((b) => b.summary), ...mergeSameRecord(restLogs, rest)]
+    .sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+}
+
+// 一括登録で増えた・変わった支払いのログを、登録1回ごとに1件のお知らせにまとめる
+// （あとで普通に直したログは、印が変わらないので、まとめずに普通に出す）
+function splitImportBatches(logs) {
+  const map = new Map();
+  const rest = [];
+  for (const l of logs) {
+    const b = l.table_name === 'expenses' && l.detail?.import_batch;
+    const fromImport = b && (l.action === 'INSERT' || (l.action === 'UPDATE' && l.old_detail?.import_batch !== b));
+    if (!fromImport) { rest.push(l); continue; }
+    if (!map.has(b)) map.set(b, []);
+    map.get(b).push(l);
+  }
+  const batches = [...map.values()].map((ls) => {
+    const added = ls.filter((l) => l.action === 'INSERT');
+    const updated = ls.filter((l) => l.action === 'UPDATE');
+    const summary = {
+      ...ls[0],
+      action: 'IMPORT',
+      created_at: ls.map((l) => l.created_at).sort().pop(),
+      detail: {
+        added: added.length,
+        updated: updated.length,
+        total: added.reduce((a, l) => a + Math.round(Number(l.detail.jpy_amount) || 0), 0),
+      },
+    };
+    return { logs: ls, summary };
+  });
+  return { batches, rest };
 }
 
 // 同じ支払い（送金など）を続けて何回も変えたときは、お知らせでは1件にまとめる。
@@ -843,8 +877,282 @@ function viewSheet() {
     case 'person': return viewPerson();
     case 'mine': return viewMine();
     case 'members': return viewMembers();
+    case 'import': return viewImport();
     default: return '';
   }
+}
+
+
+/* ---------- まとめて貼り付けて登録（コミケアプリなどから） ---------- */
+
+const IMPORT_HEAD = '#割り勘一括登録';
+const PROVISIONAL = /[（(]金額未入力・予定価格[）)]/;
+const normName = (s) => String(s ?? '').normalize('NFKC').trim();
+const importMapKey = () => `importmap:${state.gid}`;
+
+// 貼り付けた文字列を読む。行ごとのまちがいは errors に「何行目」で入れる
+function parseImport(text) {
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const out = { event: '', rows: [], errors: [], noTab: false };
+  const data = lines.map((l, i) => ({ l, n: i + 1 })).filter((x) => x.l.trim() && !x.l.trim().startsWith('#'));
+  if (data.length && !data.some((x) => x.l.includes('\t'))) {
+    out.noTab = true;
+    return out;
+  }
+  const seen = new Set();
+  for (const { l, n } of lines.map((l, i) => ({ l, n: i + 1 }))) {
+    const line = l.replace(/\s+$/, '');
+    if (!line.trim()) continue;
+    if (line.trim().startsWith('#')) {
+      const c = line.trim().split('\t');
+      if (c[0] === '#イベント' && c[1]) out.event = c[1].trim();
+      continue;
+    }
+    const c = line.split('\t').map((x) => x.trim());
+    const bad = (msg) => out.errors.push(`${n}行目：${msg}`);
+    if (c.length < 5) { bad('列が足りません（払った人・金額・対象者・メモ・IDが必要です）'); continue; }
+    const [payer, amt, targetsRaw, memo, id, dateRaw] = c;
+    if (!payer) { bad('払った人が空です'); continue; }
+    const amount = Number(String(amt).normalize('NFKC').replace(/[,円\s]/g, ''));
+    if (!Number.isInteger(amount) || amount < 0) { bad(`金額「${amt}」が読めません`); continue; }
+    const targets = [...new Set(targetsRaw.split(/[/／]/).map((x) => x.trim()).filter(Boolean))];
+    if (!targets.length) { bad('対象者が空です'); continue; }
+    if (!id) { bad('IDが空です'); continue; }
+    if (seen.has(id)) { bad(`ID「${id}」が上の行と同じです`); continue; }
+    let date = today();
+    if (dateRaw) {
+      const ok = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) && !Number.isNaN(new Date(`${dateRaw}T00:00:00`).getTime())
+        && new Date(`${dateRaw}T00:00:00`).toLocaleDateString('sv-SE') === dateRaw;
+      if (!ok) { bad(`日付「${dateRaw}」が読めません（例：2026-12-30）`); continue; }
+      date = dateRaw;
+    }
+    seen.add(id);
+    out.rows.push({ line: n, payer, amount, targets, memo, id, date, provisional: PROVISIONAL.test(memo) });
+  }
+  if (!out.rows.length && !out.errors.length) out.errors.push('登録できる行が見つかりません');
+  return out;
+}
+
+// 名前 → メンバーID（同じ名前のメンバー、または前に選んだ対応）。決まらなければ ''
+function autoMapName(name) {
+  const n = normName(name);
+  const exact = state.data.members.find((m) => normName(m.name) === n);
+  if (exact) return exact.id;
+  let saved = {};
+  try { saved = JSON.parse(lsGet(importMapKey()) || '{}'); } catch { saved = {}; }
+  const id = saved[n];
+  return state.data.members.some((m) => m.id === id) ? id : '';
+}
+
+const impTitle = (imp, r) => [imp.event, r.memo].filter(Boolean).join(' ') || 'まとめて登録';
+const impResolve = (imp, name) => imp.map[normName(name)] || '';
+const impReady = (imp) => imp.names.every((n) => imp.map[n]);
+const impMemberName = (imp, v) => (v === 'new' ? null : nameOf(v));
+
+// 行の種類：new（新しい）・changed（内容が変わった）・same（登録済みで同じ）・deleted（前に削除した）
+function impClassify(imp, r) {
+  const e = state.data.allExpenses.find((x) => x.import_id === r.id);
+  if (!e) return { kind: imp.deleted.has(r.id) ? 'deleted' : 'new' };
+  const diffs = [];
+  const amt = Math.round(Number(e.jpy_amount));
+  if (amt !== r.amount) diffs.push(`${yen(amt)} → ${yen(r.amount)}`);
+  if (e.title !== impTitle(imp, r)) diffs.push('メモ');
+  if (e.paid_at !== r.date) diffs.push(`日付 ${dayLabel(e.paid_at)} → ${dayLabel(r.date)}`);
+  if (impReady(imp)) {
+    const p = impResolve(imp, r.payer);
+    const ts = r.targets.map((t) => impResolve(imp, t)).sort().join(',');
+    if (p !== e.payer_id) diffs.push('払った人');
+    if (ts !== [...sharesOf(e.id)].sort().join(',')) diffs.push('対象者');
+  }
+  return diffs.length ? { kind: 'changed', e, diffs } : { kind: 'same', e };
+}
+
+// 確認画面の中身だけを描き直す（スクロール位置を保ち、開くときの動きをくり返さない）
+function impRender() {
+  const card = document.querySelector('.sheet .card');
+  if (!card) return render();
+  const y = card.scrollTop;
+  const tmp = document.createElement('div');
+  tmp.innerHTML = viewImport();
+  card.innerHTML = tmp.querySelector('.card').innerHTML;
+  card.scrollTop = y;
+}
+
+function viewImport() {
+  const imp = state.imp || { text: '' };
+  if (!imp.parsed) {
+    return `
+      <div class="sheet">
+        <div class="card">
+          <h2>まとめて貼り付けて登録</h2>
+          <p class="sub">コミケアプリの「割り勘に書き出す」でコピーした文字列を、そのまま貼り付けてください。登録の前に確認画面が出ます。</p>
+          <textarea id="imp-text" rows="8" placeholder="#割り勘一括登録 v1">${esc(imp.text || '')}</textarea>
+          ${imp.noTab ? '<p class="error-text">形式が読めません。LINEなどを通すと形式が崩れます。コミケアプリから直接コピーしてください。</p>' : ''}
+          <div class="row">
+            <button class="btn ghost" data-act="close">閉じる</button>
+            <button class="btn primary grow" data-act="imp-parse">読み込む</button>
+          </div>
+        </div>
+      </div>`;
+  }
+  const rows = imp.rows.map((r) => ({ r, c: impClassify(imp, r) }));
+  const by = (k) => rows.filter((x) => x.c.kind === k);
+  const news = by('new');
+  const changed = by('changed');
+  const deleted = by('deleted');
+  const same = by('same');
+  const ready = impReady(imp);
+  const selected = rows.filter((x) => x.c.kind !== 'same' && imp.sel[x.r.id]);
+  const addN = selected.filter((x) => x.c.kind !== 'changed').length;
+  const updN = selected.filter((x) => x.c.kind === 'changed').length;
+  const total = selected.reduce((s, x) => s + x.r.amount, 0);
+  const memberOpts = (v) => state.data.members.map((m) => `<option value="${m.id}" ${v === m.id ? 'selected' : ''}>${esc(m.name)}</option>`).join('');
+
+  const mapSelect = (n) => `
+    <label class="imp-map">「${esc(n)}」はどのメンバー？
+      <select data-imp-map="${esc(n)}">
+        <option value="">選んでください</option>
+        ${memberOpts(imp.map[n])}
+        <option value="new" ${imp.map[n] === 'new' ? 'selected' : ''}>＋新しいメンバー「${esc(n)}」として追加</option>
+      </select>
+    </label>`;
+  // まだ決まっていない名前は目立たせ、前に選んだ対応は折りたたんでおく（変えたいときだけ開く）
+  const mapping = imp.names.filter((n) => !imp.auto[n] && !imp.remembered[n]).map(mapSelect).join('');
+  const remembered = imp.names.filter((n) => !imp.auto[n] && imp.remembered[n]);
+
+  const rowHtml = ({ r, c }) => {
+    const who = (name) => {
+      const v = impResolve(imp, name);
+      return esc(v && v !== 'new' ? nameOf(v) : name);
+    };
+    return `
+      <li class="imp-row ${r.provisional ? 'provisional' : ''}">
+        <label class="check"><input type="checkbox" data-imp-sel="${esc(r.id)}" ${imp.sel[r.id] ? 'checked' : ''}></label>
+        <div class="main">
+          <div class="title">${esc(impTitle(imp, r))}${r.provisional ? ' <span class="badge warn">予定価格</span>' : ''}</div>
+          <div class="sub">${dayLabel(r.date)}・${who(r.payer)}が立て替え → ${r.targets.map(who).join('・')}の分</div>
+          ${c.kind === 'changed' ? `<div class="sub imp-diff">変更：${esc(c.diffs.join('・'))}</div>` : ''}
+        </div>
+        <div class="amt">${yen(r.amount)}</div>
+      </li>`;
+  };
+  const section = (title, list, note = '') => (list.length ? `
+    <h3>${title}（${list.length}件）</h3>${note}
+    <ul class="list imp-list">${list.map(rowHtml).join('')}</ul>` : '');
+
+  return `
+    <div class="sheet">
+      <div class="card">
+        <div class="imp-head"><h2>まとめて登録の確認</h2><button class="btn ghost small" data-act="close">閉じる</button></div>
+        ${imp.event ? `<p class="sub">イベント：${esc(imp.event)}（メモの頭に付けます）</p>` : ''}
+        ${imp.errors.length ? `<div class="imp-errors"><b>読めなかった行があります（この行は登録しません）</b><ul>${imp.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+        ${mapping ? `<div class="imp-maps"><b>名前の対応を決めてください</b><p class="sub">選んだ対応はこのスマホに覚えて、次から自動で使います。</p>${mapping}</div>` : ''}
+        ${remembered.length ? `<details class="genre imp-remembered" data-key="imp-remembered"><summary><span class="g-name">名前の対応（前に選んだもの）</span><span class="sub">${remembered.map((n) => `${esc(n)}→${esc(imp.map[n] === 'new' ? '新しく追加' : nameOf(imp.map[n]))}`).join('、')}</span></summary><div class="imp-remembered-body">${remembered.map(mapSelect).join('')}</div></details>` : ''}
+        <div class="imp-bulk">
+          <label>日付をまとめて変える
+            <span class="row"><input type="date" id="imp-date" value="${esc(imp.bulkDate || '')}"><button class="btn small" data-act="imp-date">全部この日にする</button></span>
+          </label>
+          <label>種類（新しく登録する分）
+            <select id="imp-cat">${CATEGORIES.map((c) => `<option ${imp.category === c ? 'selected' : ''}>${c}</option>`).join('')}<option value="" ${imp.category === '' ? 'selected' : ''}>なし</option></select>
+          </label>
+        </div>
+        ${section('新しく登録', news)}
+        ${section('変更あり', changed, '<p class="hint">前に登録した内容から変わっています。チェックした行だけ、新しい内容に更新します。</p>')}
+        ${section('前に削除したもの', deleted, '<p class="hint">一度登録してから削除した行です。もう一度登録したいものだけチェックしてください。</p>')}
+        ${same.length ? `<p class="sub">${same.length}件は登録済みのためスキップします。</p>` : ''}
+        ${!ready ? '<p class="error-text">名前の対応をすべて決めると登録できます。</p>' : ''}
+        <div class="row imp-actions">
+          <button class="btn ghost" data-act="imp-back">貼り直す</button>
+          <button class="btn primary grow" data-act="imp-save" ${ready && selected.length ? '' : 'aria-disabled="true"'}>
+            ${addN || updN ? `登録する（${[addN ? `新規${addN}件` : '', updN ? `更新${updN}件` : ''].filter(Boolean).join('・')}・${yen(total)}）` : '登録するものがありません'}
+          </button>
+        </div>
+      </div>
+    </div>`;
+}
+
+async function parseImportText() {
+  const imp = state.imp;
+  const p = parseImport(imp.text);
+  if (p.noTab) { imp.noTab = true; impRender(); return; }
+  imp.noTab = false;
+  const names = [...new Set(p.rows.flatMap((r) => [r.payer, ...r.targets]).map(normName))];
+  const map = {};
+  const auto = {};
+  const remembered = {};
+  for (const n of names) {
+    map[n] = autoMapName(n);
+    auto[n] = !!state.data.members.find((m) => normName(m.name) === n);
+    remembered[n] = !auto[n] && !!map[n];
+  }
+  // 前に削除したIDを調べる（今は残っていないもの）
+  const missing = p.rows.map((r) => r.id).filter((id) => !state.data.allExpenses.some((e) => e.import_id === id));
+  let deleted = [];
+  if (missing.length) deleted = (await check(state.db.rpc('import_deleted_ids', { p_ids: missing }))) || [];
+  Object.assign(imp, { parsed: true, ...p, names, map, auto, remembered, deleted: new Set(deleted), category: 'その他', bulkDate: '' });
+  imp.sel = {};
+  for (const r of p.rows) {
+    const k = impClassify(imp, r).kind;
+    imp.sel[r.id] = k === 'new' || k === 'changed';
+  }
+  impRender();
+  document.querySelector('.sheet .card').scrollTop = 0;
+}
+
+async function saveImport() {
+  const imp = state.imp;
+  if (!impReady(imp)) return toast('名前の対応をすべて決めてください');
+  const picked = imp.rows.map((r) => ({ r, c: impClassify(imp, r) })).filter((x) => x.c.kind !== 'same' && imp.sel[x.r.id]);
+  if (!picked.length) return toast('登録するものがありません');
+  const newNames = imp.names.filter((n) => imp.map[n] === 'new');
+  const ref = (name) => {
+    const v = impResolve(imp, name);
+    return v === 'new' ? `new:${normName(name)}` : v;
+  };
+  const label = (name) => {
+    const v = impResolve(imp, name);
+    return v === 'new' ? normName(name) : nameOf(v);
+  };
+  const p_rows = picked.map(({ r, c }) => ({
+    op: c.kind === 'changed' ? 'update' : 'insert',
+    id: c.e?.id,
+    import_id: r.id,
+    payer: ref(r.payer),
+    targets: [...new Set(r.targets.map(ref))],
+    title: impTitle(imp, r),
+    amount: r.amount,
+    paid_at: r.date,
+    category: imp.category,
+    shares_text: [...new Set(r.targets.map(label))].join('・'),
+  }));
+  const batch = crypto.randomUUID();
+  let res;
+  try {
+    res = await check(state.db.rpc('import_expenses', { p_batch: batch, p_new_members: newNames, p_rows }));
+  } catch (err) {
+    const m = String(err?.message || err);
+    if (/not_logged_in/.test(m)) return logout('ログインの有効期限が切れたか、暗証番号がリセットされました。もう一度ログインしてください。');
+    if (/import_id_uniq|import_target_missing/.test(m)) {
+      await load();
+      return toast('ほかの人が同時に登録・削除したようです。内容を読み直したので、もう一度確認してください（何も登録していません）');
+    }
+    throw err;
+  }
+  // 名前の対応をこのスマホに覚える
+  let saved = {};
+  try { saved = JSON.parse(lsGet(importMapKey()) || '{}'); } catch { saved = {}; }
+  for (const n of imp.names) {
+    const v = imp.map[n];
+    if (imp.auto[n]) continue;
+    saved[n] = v === 'new' ? res.new_members?.[n] : v;
+  }
+  lsSet(importMapKey(), JSON.stringify(saved));
+  const skipped = imp.rows.filter((r) => impClassify(imp, r).kind === 'same').length;
+  state.imp = null;
+  state.view = null;
+  await load();
+  render();
+  toast([res.added ? `${res.added}件登録` : '', res.updated ? `${res.updated}件更新` : '', skipped ? `${skipped}件は登録済みのためスキップ` : ''].filter(Boolean).join('・'));
 }
 
 /* 支払いタブ */
@@ -931,6 +1239,7 @@ function viewExpenses() {
     ${tools}
     ${list.length ? body + more : emptyMsg}
     ${all.some((e) => !e.jpy_confirmed) ? '<p class="hint"><span class="badge">仮</span> は自動レートで計算した金額です。カード明細の金額がわかったら、支払いを開いて書き換えてください。</p>' : ''}
+    <button class="btn ghost wide small imp-open" data-act="open-import">まとめて貼り付けて登録（コミケアプリなどから）</button>
     ${viewLoans()}`;
 }
 
@@ -2089,6 +2398,9 @@ function describeLog(l) {
       }
       return `メンバーを${A}：${r.name}`;
     case 'expenses':
+      if (l.action === 'IMPORT') {
+        return `一括登録で${[r.added ? `${r.added}件追加（合計 ${yen(r.total)}）` : '', r.updated ? `${r.updated}件更新` : ''].filter(Boolean).join('・')}`;
+      }
       if (l.reverted) return `支払い「${r.title}」を一度変更して、元に戻した（途中：${l.reverted}）`;
       if (l.action === 'UPDATE' && l.old_detail) return `支払い「${r.title}」を変更：${expenseDiff(l.old_detail, r)}`;
       return `支払いを${A}：${r.title}（${yen(r.jpy_amount)}）`;
@@ -2328,6 +2640,23 @@ app.addEventListener('click', (ev) => {
     case 'close-share': document.getElementById('share-sheet')?.remove(); break;
     case 'new-expense': state.view = { type: 'expense', id: null, newId: uuid() }; render(); break;
     case 'open-mine': state.view = { type: 'mine' }; render(); break;
+    case 'open-import': state.imp = { text: '' }; state.view = { type: 'import' }; render(); break;
+    case 'imp-parse': {
+      state.imp.text = document.getElementById('imp-text').value;
+      if (!state.imp.text.trim()) { toast('文字列を貼り付けてください'); break; }
+      run(parseImportText);
+      break;
+    }
+    case 'imp-back': state.imp = { text: state.imp.text }; impRender(); break;
+    case 'imp-date': {
+      const v = document.getElementById('imp-date').value;
+      if (!v) { toast('日付を選んでください'); break; }
+      state.imp.bulkDate = v;
+      for (const r of state.imp.rows) r.date = v;
+      impRender();
+      break;
+    }
+    case 'imp-save': run(saveImport); break;
     case 'new-personal': state.view = { type: 'expense', id: null, newId: uuid(), personal: true }; render(); break;
     case 'edit-expense': state.view = { type: 'expense', id, snapshot: expenseSnapshot(id) }; render(); break;
     case 'close': state.view = null; render(); break;
@@ -2504,6 +2833,9 @@ app.addEventListener('submit', (ev) => {
 
 app.addEventListener('change', (ev) => {
   const t = ev.target;
+  if (state.imp && t.dataset.impMap !== undefined) { state.imp.map[t.dataset.impMap] = t.value; impRender(); return; }
+  if (state.imp && t.dataset.impSel !== undefined) { state.imp.sel[t.dataset.impSel] = t.checked; impRender(); return; }
+  if (state.imp && t.id === 'imp-cat') { state.imp.category = t.value; return; }
   if (t.name === 'prepaid' && t.closest('#expense-form')) t.form.querySelector('.use-date').hidden = !t.checked;
   // 勝ちと負けは、どちらか一方だけ
   if (t.checked && /^(win|lose)_/.test(t.name)) {
@@ -2558,6 +2890,7 @@ window.addEventListener('pagehide', saveDraft);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveDraft(); });
 
 app.addEventListener('input', (ev) => {
+  if (ev.target.id === 'imp-text' && state.imp) state.imp.text = ev.target.value;
   if (/^betamt_/.test(ev.target.name || '')) ev.target.dataset.manual = ev.target.value;
   if (ev.target.closest('#advance-form')) updateAdvancePreview();
   if (ev.target.closest('#expense-form')) updatePreview();
