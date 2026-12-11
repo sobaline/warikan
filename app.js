@@ -254,9 +254,9 @@ function settledStatus(e) {
   return done >= others.length ? 'all' : 'some';
 }
 
-const CATEGORIES = ['食事', '交通', '宿', '観光・遊び', 'お土産', 'その他'];
+const CATEGORIES = ['食事', '交通', '宿', '観光・遊び', 'お土産', 'グッズ', 'その他'];
 // 家計簿の色（種類ごと。明るい画面でも暗い画面でも見える中間の色）
-const CAT_COLORS = { 食事: '#D85A30', 交通: '#378ADD', 宿: '#7F77DD', '観光・遊び': '#1D9E75', お土産: '#D4537E', その他: '#888780', 未分類: '#B4B2A9' };
+const CAT_COLORS = { 食事: '#D85A30', 交通: '#378ADD', 宿: '#7F77DD', '観光・遊び': '#1D9E75', お土産: '#D4537E', グッズ: '#BA7517', その他: '#888780', 未分類: '#B4B2A9' };
 const PAGE_SIZE = 5;      // 支払い一覧で最初に出す件数
 const PAGE_STEP = 10;     // 「もっと見る」で増やす件数
 const LOG_PAGE = 20;      // ログで最初に出す件数
@@ -893,7 +893,7 @@ const importMapKey = () => `importmap:${state.gid}`;
 // 貼り付けた文字列を読む。行ごとのまちがいは errors に「何行目」で入れる
 function parseImport(text) {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
-  const out = { event: '', rows: [], errors: [], noTab: false };
+  const out = { event: '', rows: [], errors: [], noTab: false, skipped: [] };
   const data = lines.map((l, i) => ({ l, n: i + 1 })).filter((x) => x.l.trim() && !x.l.trim().startsWith('#'));
   if (data.length && !data.some((x) => x.l.includes('\t'))) {
     out.noTab = true;
@@ -927,9 +927,11 @@ function parseImport(text) {
       date = dateRaw;
     }
     seen.add(id);
-    out.rows.push({ line: n, payer, amount, targets, memo, id, date, provisional: PROVISIONAL.test(memo) });
+    // 本当に払ったお金だけを登録する。予定価格や0円の行は登録しない
+    if (PROVISIONAL.test(memo) || amount === 0) { out.skipped.push(`${n}行目：${memo || id}（${amount === 0 ? '0円' : '予定価格'}）`); continue; }
+    out.rows.push({ line: n, payer, amount, targets, memo, id, date });
   }
-  if (!out.rows.length && !out.errors.length) out.errors.push('登録できる行が見つかりません');
+  if (!out.rows.length && !out.errors.length && !out.skipped.length) out.errors.push('登録できる行が見つかりません');
   return out;
 }
 
@@ -964,7 +966,7 @@ function impClassify(imp, r) {
     if (p !== e.payer_id) diffs.push('払った人');
     if (ts !== [...sharesOf(e.id)].sort().join(',')) diffs.push('対象者');
   }
-  return diffs.length ? { kind: 'changed', e, diffs } : { kind: 'same', e };
+  return diffs.length ? { kind: 'changed', e, diffs, editedInApp: !e.import_batch } : { kind: 'same', e };
 }
 
 // 確認画面の中身だけを描き直す（スクロール位置を保ち、開くときの動きをくり返さない）
@@ -1026,12 +1028,13 @@ function viewImport() {
       return esc(v && v !== 'new' ? nameOf(v) : name);
     };
     return `
-      <li class="imp-row ${r.provisional ? 'provisional' : ''}">
+      <li class="imp-row">
         <label class="check"><input type="checkbox" data-imp-sel="${esc(r.id)}" ${imp.sel[r.id] ? 'checked' : ''}></label>
         <div class="main">
-          <div class="title">${esc(impTitle(imp, r))}${r.provisional ? ' <span class="badge warn">予定価格</span>' : ''}</div>
+          <div class="title">${esc(impTitle(imp, r))}</div>
           <div class="sub">${dayLabel(r.date)}・${who(r.payer)}が立て替え → ${r.targets.map(who).join('・')}の分</div>
           ${c.kind === 'changed' ? `<div class="sub imp-diff">変更：${esc(c.diffs.join('・'))}</div>` : ''}
+          ${c.editedInApp ? '<div class="sub imp-edited">割り勘アプリで直した後です。更新すると、アプリで直した内容が上書きされます。</div>' : ''}
         </div>
         <div class="amt">${yen(r.amount)}</div>
       </li>`;
@@ -1046,6 +1049,7 @@ function viewImport() {
         <div class="imp-head"><h2>まとめて登録の確認</h2><button class="btn ghost small" data-act="close">閉じる</button></div>
         ${imp.event ? `<p class="sub">イベント：${esc(imp.event)}（メモの頭に付けます）</p>` : ''}
         ${imp.errors.length ? `<div class="imp-errors"><b>読めなかった行があります（この行は登録しません）</b><ul>${imp.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
+        ${imp.skipped.length ? `<details class="genre imp-skipped" data-key="imp-skipped"><summary><span class="g-name">予定価格・0円の行は登録しません（${imp.skipped.length}件）</span></summary><ul class="imp-skip-list">${imp.skipped.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
         ${mapping ? `<div class="imp-maps"><b>名前の対応を決めてください</b><p class="sub">選んだ対応はこのスマホに覚えて、次から自動で使います。</p>${mapping}</div>` : ''}
         ${remembered.length ? `<details class="genre imp-remembered" data-key="imp-remembered"><summary><span class="g-name">名前の対応（前に選んだもの）</span><span class="sub">${remembered.map((n) => `${esc(n)}→${esc(imp.map[n] === 'new' ? '新しく追加' : nameOf(imp.map[n]))}`).join('、')}</span></summary><div class="imp-remembered-body">${remembered.map(mapSelect).join('')}</div></details>` : ''}
         <div class="imp-bulk">
@@ -1089,11 +1093,11 @@ async function parseImportText() {
   const missing = p.rows.map((r) => r.id).filter((id) => !state.data.allExpenses.some((e) => e.import_id === id));
   let deleted = [];
   if (missing.length) deleted = (await check(state.db.rpc('import_deleted_ids', { p_ids: missing }))) || [];
-  Object.assign(imp, { parsed: true, ...p, names, map, auto, remembered, deleted: new Set(deleted), category: 'その他', bulkDate: '' });
+  Object.assign(imp, { parsed: true, ...p, names, map, auto, remembered, deleted: new Set(deleted), category: 'グッズ', bulkDate: '' });
   imp.sel = {};
   for (const r of p.rows) {
-    const k = impClassify(imp, r).kind;
-    imp.sel[r.id] = k === 'new' || k === 'changed';
+    const c = impClassify(imp, r);
+    imp.sel[r.id] = c.kind === 'new' || (c.kind === 'changed' && !c.editedInApp);
   }
   impRender();
   document.querySelector('.sheet .card').scrollTop = 0;
@@ -1807,6 +1811,13 @@ async function saveExpense(f) {
   const orig = state.view.id ? state.data.expenses.find((x) => x.id === state.view.id) : null;
   const unchanged = orig && orig.paid_at === row.paid_at && Math.round(Number(orig.jpy_amount)) === jpy;
   if (!unchanged && !await okToSaveDespiteDuplicates(row.paid_at, jpy, state.view.id)) return;
+
+  // まとめて登録した支払いをアプリの中で直したら、印を外す（貼り直したときに上書きしないため）
+  if (orig?.import_id && orig.import_batch) {
+    const same = orig.title === row.title && Math.round(Number(orig.jpy_amount)) === jpy && orig.paid_at === row.paid_at
+      && orig.payer_id === row.payer_id && [...sharesOf(orig.id)].sort().join(',') === [...shares].sort().join(',');
+    if (!same) row.import_batch = null;
+  }
 
   const db = state.db;
   let id = state.view.id;

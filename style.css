@@ -550,7 +550,6 @@ main > .seg { margin-bottom: 4px; }
 .imp-row { display: flex; align-items: center; gap: 8px; }
 .imp-row .check { margin: 0; padding: 0; border: 0; background: none; }
 .imp-row .main { flex: 1; min-width: 0; }
-.imp-row.provisional { background: var(--warn-soft, #fff4d6); }
 .imp-diff { color: var(--accent); }
 .badge.warn { background: #f3c64d; color: #5a4300; }
 .imp-actions { position: sticky; bottom: 0; background: var(--card); padding-top: 8px; }
@@ -563,3 +562,8 @@ main > .seg { margin-bottom: 4px; }
 .imp-remembered-body { padding: 0 12px 10px; }
 .imp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .imp-head h2 { margin: 0; }
+.imp-edited { color: var(--minus); }
+.imp-skipped { margin: 8px 0; }
+.imp-skipped > summary { grid-template-columns: 1fr 1em; }
+.imp-skipped > summary::after { grid-column: 2; }
+.imp-skip-list { margin: 0; padding: 0 14px 10px 2em; font-size: 0.85rem; color: var(--sub); }
