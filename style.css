@@ -567,3 +567,7 @@ main > .seg { margin-bottom: 4px; }
 .imp-skipped > summary { grid-template-columns: 1fr 1em; }
 .imp-skipped > summary::after { grid-column: 2; }
 .imp-skip-list { margin: 0; padding: 0 14px 10px 2em; font-size: 0.85rem; color: var(--sub); }
+
+/* 自分が関わる支払い：左端の色の線 */
+.list .item.involved { box-shadow: inset 4px 0 0 var(--accent); }
+.list .item.involved.owe { box-shadow: inset 4px 0 0 var(--minus); }

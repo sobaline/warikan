@@ -1249,6 +1249,13 @@ function viewExpenses() {
 
 function expenseRow(e) {
   const n = sharesOf(e.id).length;
+  // 自分が関わる支払いは、左端に色の線を付ける
+  // 自分が立て替えた（受け取る側）は緑、ほかの人の立て替えに自分の分が入っている（払う側）は赤
+  const betMine = isBet(e) ? betResult(e).get(state.me) : null;
+  const mineCls = isBet(e)
+    ? (betMine > 0 ? ' involved' : betMine < 0 ? ' involved owe' : '')
+    : e.payer_id === state.me ? ' involved'
+      : sharesOf(e.id).includes(state.me) ? ' involved owe' : '';
   const st = settledStatus(e);
   const stBadge = st === 'all' ? ' <span class="badge ok">精算済み</span>'
     : st === 'some' ? ' <span class="badge ok">一部精算済み</span>' : '';
@@ -1271,7 +1278,7 @@ function expenseRow(e) {
     const my = res.get(state.me);
     const myText = my > 0 ? `（あなた +${yen(my)}）` : my < 0 ? `（あなた −${yen(-my)}）` : '';
     return `
-    <li class="item" data-act="edit-expense" data-id="${e.id}">
+    <li class="item${mineCls}" data-act="edit-expense" data-id="${e.id}">
       <div class="main">
         <div class="title">${esc(e.title)}</div>
         <div class="sub">${time}${esc(winners.join('・'))}の勝ち・${losers}人が負け${myText} <span class="tag">賭け</span></div>
@@ -1280,7 +1287,7 @@ function expenseRow(e) {
     </li>`;
   }
   return `
-    <li class="item" data-act="edit-expense" data-id="${e.id}">
+    <li class="item${mineCls}" data-act="edit-expense" data-id="${e.id}">
       <div class="main">
         <div class="title">${esc(e.title)}${stBadge}</div>
         <div class="sub">${time}${isPersonal(e) ? `${esc(nameOf(e.payer_id))}の買い物 <span class="tag">個人</span>` : `${esc(nameOf(e.payer_id))}が立て替え・${n}人（${how}）`}${cat}</div>
