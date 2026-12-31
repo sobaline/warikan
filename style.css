@@ -571,3 +571,10 @@ main > .seg { margin-bottom: 4px; }
 /* 自分が関わる支払い：左端の色の線 */
 .list .item.involved { box-shadow: inset 4px 0 0 var(--accent); }
 .list .item.involved.owe { box-shadow: inset 4px 0 0 var(--minus); }
+
+/* 家計簿：種類別の期間 */
+.kb-range { display: flex; align-items: center; gap: 6px; padding: 0 8px 8px; }
+.kb-range input[type="date"] { flex: 1; min-width: 0; margin: 0; padding: 6px 8px; font-size: 0.85rem; }
+.kb-range .btn { flex: none; }
+.kb-range-total { display: flex; justify-content: space-between; align-items: baseline; padding: 2px 14px 8px; font-size: 0.9rem; }
+#kb-cat-body > .genres { padding: 0 8px 8px; }

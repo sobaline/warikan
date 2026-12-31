@@ -2044,6 +2044,14 @@ async function confirmSettle(on) {
 
 /* わたしの家計簿（自分の負担分だけを集計） */
 
+function refreshKbCats() {
+  const box = document.getElementById('kb-cat-body');
+  if (!box) return render();
+  const tmp = document.createElement('div');
+  tmp.innerHTML = viewMine();
+  box.innerHTML = tmp.querySelector('#kb-cat-body').innerHTML;
+}
+
 function viewMine() {
   const me = state.me;
   const items = sortedExpenses()
@@ -2087,9 +2095,18 @@ function viewMine() {
       </details>`;
   }).join('');
 
-  // 旅行全体の種類別（折りたたみ）。種類を開くと明細
-  const catGroups = byCat(items).map(([c, v]) => {
-    const its = items.filter((x) => catOf(x.e) === c);
+  // 種類別（折りたたみ）。期間を選べる。種類を開くと明細
+  // 期間は、使った日（旅行前の支払いは使う日、なければ払った日）で絞る
+  const range = state.kbRange || { from: '', to: '' };
+  const useDay = (e) => (e.prepaid ? e.used_at || e.paid_at : e.paid_at);
+  const inRange = (x) => (!range.from || useDay(x.e) >= range.from) && (!range.to || useDay(x.e) <= range.to);
+  const ranged = items.filter(inRange);
+  const allDays = items.map((x) => useDay(x.e)).sort();
+  const rangeLabel = range.from || range.to
+    ? `${range.from ? dayLabel(range.from) : '最初'} 〜 ${range.to ? dayLabel(range.to) : '最後'}`
+    : '全期間';
+  const catGroups = byCat(ranged).map(([c, v]) => {
+    const its = ranged.filter((x) => catOf(x.e) === c);
     return `
       <details class="genre" data-key="genre:${esc(c)}">
         <summary>
@@ -2122,7 +2139,16 @@ function viewMine() {
           ${stack(items)}
           <details class="genre kb-cats" data-key="kb-cats">
             <summary><span class="g-name">種類別の合計</span><span class="kb-legend">${byCat(items).slice(0, 3).map(([c]) => `${dot(c)}${esc(c)}`).join(' ')}</span></summary>
-            <div class="genres">${catGroups}</div>
+            <div class="kb-range">
+              <input type="date" id="kb-from" value="${esc(range.from)}" min="${allDays[0] || ''}" max="${allDays[allDays.length - 1] || ''}" aria-label="いつから">
+              <span>〜</span>
+              <input type="date" id="kb-to" value="${esc(range.to)}" min="${allDays[0] || ''}" max="${allDays[allDays.length - 1] || ''}" aria-label="いつまで">
+              <button class="btn ghost small" data-act="kb-range-clear">全期間</button>
+            </div>
+            <div id="kb-cat-body">
+              <div class="kb-range-total"><span>${esc(rangeLabel)}</span><b>${yen(sum(ranged))}</b></div>
+              <div class="genres">${catGroups || '<p class="empty">この期間はありません</p>'}</div>
+            </div>
           </details>
           <h3>日別</h3>
           <div class="genres">${dayGroups}</div>
@@ -2658,6 +2684,13 @@ app.addEventListener('click', (ev) => {
     case 'close-share': document.getElementById('share-sheet')?.remove(); break;
     case 'new-expense': state.view = { type: 'expense', id: null, newId: uuid() }; render(); break;
     case 'open-mine': state.view = { type: 'mine' }; render(); break;
+    case 'kb-range-clear': {
+      state.kbRange = { from: '', to: '' };
+      document.getElementById('kb-from').value = '';
+      document.getElementById('kb-to').value = '';
+      refreshKbCats();
+      break;
+    }
     case 'open-import': state.imp = { text: '' }; state.view = { type: 'import' }; render(); break;
     case 'imp-parse': {
       state.imp.text = document.getElementById('imp-text').value;
@@ -2851,6 +2884,19 @@ app.addEventListener('submit', (ev) => {
 
 app.addEventListener('change', (ev) => {
   const t = ev.target;
+  if (t.id === 'kb-from' || t.id === 'kb-to') {
+    let from = document.getElementById('kb-from').value;
+    let to = document.getElementById('kb-to').value;
+    // 逆に選んだときは入れ替える
+    if (from && to && from > to) {
+      [from, to] = [to, from];
+      document.getElementById('kb-from').value = from;
+      document.getElementById('kb-to').value = to;
+    }
+    state.kbRange = { from, to };
+    refreshKbCats();
+    return;
+  }
   if (state.imp && t.dataset.impMap !== undefined) { state.imp.map[t.dataset.impMap] = t.value; impRender(); return; }
   if (state.imp && t.dataset.impSel !== undefined) { state.imp.sel[t.dataset.impSel] = t.checked; impRender(); return; }
   if (state.imp && t.id === 'imp-cat') { state.imp.category = t.value; return; }
