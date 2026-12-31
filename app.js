@@ -697,6 +697,7 @@ function splitImportBatches(logs) {
     const summary = {
       ...ls[0],
       action: 'IMPORT',
+      batch: ls[0].detail.import_batch,
       created_at: ls.map((l) => l.created_at).sort().pop(),
       detail: {
         added: added.length,
@@ -965,7 +966,8 @@ function impClassify(imp, r) {
   const diffs = [];
   const amt = Math.round(Number(e.jpy_amount));
   if (amt !== r.amount) diffs.push(`${yen(amt)} → ${yen(r.amount)}`);
-  if (e.title !== impTitle(imp, r)) diffs.push('メモ');
+  const titleChanged = e.title !== impTitle(imp, r);
+  if (titleChanged) diffs.push('メモ');
   if (e.paid_at !== r.date) diffs.push(`日付 ${dayLabel(e.paid_at)} → ${dayLabel(r.date)}`);
   if (impReady(imp)) {
     const p = impResolve(imp, r.payer);
@@ -973,7 +975,7 @@ function impClassify(imp, r) {
     if (p !== e.payer_id) diffs.push('払った人');
     if (ts !== [...sharesOf(e.id)].sort().join(',')) diffs.push('対象者');
   }
-  return diffs.length ? { kind: 'changed', e, diffs, editedInApp: !e.import_batch } : { kind: 'same', e };
+  return diffs.length ? { kind: 'changed', e, diffs, editedInApp: !e.import_batch, titleChanged } : { kind: 'same', e };
 }
 
 // 確認画面の中身だけを描き直す（スクロール位置を保ち、開くときの動きをくり返さない）
@@ -987,6 +989,62 @@ function impRender() {
   card.scrollTop = y;
 }
 
+// 自分の買い物のメモを、まとめて登録の形にしてもらうためのAIへの文
+function aiPromptText() {
+  return `あなたは、私が自分で払ったお金のメモを、割り勘アプリに貼り付ける形式に変換する係です。
+一番下の「名前」と「メモ」を読んで、次のルールで書き出してください。
+
+【書き出す形式】
+・1行目は必ず「#割り勘一括登録 v1」
+・2行目は見出し「#払った人 | 金額 | 対象者 | メモ | ID | 日付 | 種類」
+・そのあと、買った物1つにつき1行。7つの項目を「 | 」で区切る
+  例：たろう | 580 | たろう | 1日目 電車 京都→大阪 | my-20261227-電車-京都-大阪 | 2026-12-27 | 交通
+・全体を1つのコードブロックに入れる（コピーしやすくするため）
+
+【各項目のルール】
+1. 払った人・対象者：どちらも、一番下の「名前」に書いた名前をそのまま書く（1文字も変えない）
+2. 金額：円の整数だけ（「円」やカンマは付けない）
+3. メモ：「◯日目 内容」の形で短く（例：2日目 夜 焼肉）。「|」は使わない
+4. ID：「my-日付8桁-内容を表す短い言葉」で、買い物の中身から作る
+   （例：my-20261227-電車-京都-大阪、my-20261228-昼-つけ麺）
+   ・通し番号は使わない
+   ・同じ買い物には、何回書き出しても必ず同じIDを付ける（前に出したIDは変えない）
+   ・同じ日に同じ内容が2回あるときだけ、末尾に -2、-3 を付ける
+   ・「|」と空白は使わない
+5. 日付：YYYY-MM-DD
+   ・メモに日付があればそれを使う
+   ・「◯日目」しか書いていないときは、書き出す前に「1日目は何月何日ですか？」と私に聞く
+   ・年が書いていないときは、今年として扱う
+6. 種類：${CATEGORIES.join('・')} のどれか1つ（これ以外は書かない）
+
+【金額がメモに書いていないとき】
+・電車・バスの運賃、入場料など、調べればわかるものはウェブで調べて入れる
+  （電車はICカードの大人運賃。特急・新幹線なら指定席かどうかなど、前提がわからなければ私に聞く）
+・店の料理など、調べても正確な金額がわからないものは、行に入れずに
+  コードブロックの下で「金額を教えてください」と私に聞く
+・予想や「だいたい」の金額で行を作らない（本当に払った金額だけを書く）
+
+【コードブロックの下に書くこと】
+・調べて入れた金額の一覧（何をどう調べたか、どの前提で計算したか、調べたページ）
+・金額がわからず行に入れなかったもの
+・それ以外の説明はいらない
+
+名前（割り勘アプリでの自分の名前）：${nameOf(state.me)}
+
+メモ：
+（ここに書く）
+`;
+}
+
+// 取り消せる「まとめて登録」（その登録で追加・更新した支払いが、まだそのまま残っているもの）
+function undoableBatches() {
+  const { batches } = splitImportBatches(state.data.logs);
+  return batches
+    .filter((b) => state.data.allExpenses.some((e) => e.import_batch === b.summary.batch))
+    .sort((a, b) => (a.summary.created_at < b.summary.created_at ? 1 : -1))
+    .slice(0, 5);
+}
+
 function viewImport() {
   const imp = state.imp || { text: '' };
   if (!imp.parsed) {
@@ -994,13 +1052,40 @@ function viewImport() {
       <div class="sheet">
         <div class="card">
           <h2>まとめて貼り付けて登録</h2>
-          <p class="sub">コミケアプリの「割り勘に書き出す」でコピーした文字列を、そのまま貼り付けてください。登録の前に確認画面が出ます。</p>
+          <p class="sub">コミケアプリやAIで作った文字列を、そのまま貼り付けてください。登録の前に確認画面が出ます。</p>
           <textarea id="imp-text" rows="8" placeholder="#割り勘一括登録 v1">${esc(imp.text || '')}</textarea>
+          <details class="genre imp-ai" data-key="imp-ai">
+            <summary><span class="g-name">自分の買い物をAIで文字列にする</span></summary>
+            <div class="imp-ai-body">
+              <p class="sub">下のボタンでAIへの指示文をコピーして、ClaudeなどのAIに貼り、一番下の「メモ」に買った物を書いて送ってください。AIが運賃などを調べて、ここに貼れる文字列を作ります。</p>
+              <button class="btn wide" data-act="imp-copy-ai">AIへの指示文をコピー</button>
+              <textarea id="imp-ai-text" rows="4" readonly hidden></textarea>
+            </div>
+          </details>
           ${imp.noTab ? '<p class="error-text">形式が読めません。区切りが見つかりません（タブか「|」で区切ってください）。LINEなどを通すと形式が崩れるので、コミケアプリやAIの画面から直接コピーしてください。</p>' : ''}
           <div class="row">
             <button class="btn ghost" data-act="close">閉じる</button>
             <button class="btn primary grow" data-act="imp-parse">読み込む</button>
           </div>
+          ${(() => {
+            const list = undoableBatches();
+            if (!list.length) return '';
+            return `
+            <details class="genre imp-undo" data-key="imp-undo">
+              <summary><span class="g-name">まとめて登録を取り消す</span></summary>
+              <div class="imp-undo-body">
+                <p class="sub">まちがえて登録・上書きしたときに、その回の登録をまるごと元に戻します。</p>
+                <ul class="list">${list.map(({ summary: b }) => `
+                  <li class="item">
+                    <div class="main">
+                      <div class="title">${esc(describeLog(b))}</div>
+                      <div class="sub">${fmtTime(b.created_at)}・${esc(nameOf(b.member_id))}</div>
+                    </div>
+                    <button class="btn small danger" data-act="imp-undo" data-batch="${esc(b.batch)}">取り消す</button>
+                  </li>`).join('')}</ul>
+              </div>
+            </details>`;
+          })()}
         </div>
       </div>`;
   }
@@ -1041,6 +1126,7 @@ function viewImport() {
           <div class="title">${esc(impTitle(imp, r))}</div>
           <div class="sub">${dayLabel(r.date)}・${r.targets.length === 1 && normName(r.targets[0]) === normName(r.payer) ? `${who(r.payer)}の買い物` : `${who(r.payer)}が立て替え → ${r.targets.map(who).join('・')}の分`}${r.category ? ` <span class="tag">${esc(r.category)}</span>` : ''}</div>
           ${c.kind === 'changed' ? `<div class="sub imp-diff">変更：${esc(c.diffs.join('・'))}</div>` : ''}
+          ${c.kind === 'changed' && c.titleChanged ? `<div class="sub imp-edited">名前が変わっています（前：${esc(c.e.title)}）。IDが同じ別の買い物かもしれません。同じ買い物のときだけチェックしてください。</div>` : ''}
           ${c.editedInApp ? '<div class="sub imp-edited">割り勘アプリで直した後です。更新すると、アプリで直した内容が上書きされます。</div>' : ''}
         </div>
         <div class="amt">${yen(r.amount)}</div>
@@ -1104,7 +1190,8 @@ async function parseImportText() {
   imp.sel = {};
   for (const r of p.rows) {
     const c = impClassify(imp, r);
-    imp.sel[r.id] = c.kind === 'new' || (c.kind === 'changed' && !c.editedInApp);
+    // 名前まで変わった行は、IDが同じ別の買い物の可能性があるので、最初はチェックしない
+    imp.sel[r.id] = c.kind === 'new' || (c.kind === 'changed' && !c.editedInApp && !c.titleChanged);
   }
   impRender();
   document.querySelector('.sheet .card').scrollTop = 0;
@@ -1261,6 +1348,7 @@ function expenseRow(e) {
   const betMine = isBet(e) ? betResult(e).get(state.me) : null;
   const mineCls = isBet(e)
     ? (betMine > 0 ? ' involved' : betMine < 0 ? ' involved owe' : '')
+    : isPersonal(e) && e.payer_id === state.me ? ' involved personal'
     : e.payer_id === state.me ? ' involved'
       : sharesOf(e.id).includes(state.me) ? ' involved owe' : '';
   const st = settledStatus(e);
@@ -2715,6 +2803,42 @@ app.addEventListener('click', (ev) => {
       break;
     }
     case 'imp-save': run(saveImport); break;
+    case 'imp-copy-ai': {
+      const text = aiPromptText();
+      const ta = document.getElementById('imp-ai-text');
+      const done = () => toast('コピーしました。AIに貼り付けて、一番下の「メモ」を書いてください');
+      const fallback = () => {
+        // コピーできないときは、文を出して自分で選んでもらう
+        ta.hidden = false;
+        ta.value = text;
+        ta.focus();
+        ta.select();
+        toast('文を選択しました。「コピー」を押してください');
+      };
+      if (navigator.clipboard?.writeText) navigator.clipboard.writeText(text).then(done, fallback);
+      else fallback();
+      break;
+    }
+    case 'imp-undo': {
+      const batch = t.dataset.batch;
+      run(async () => {
+        const ok = await askConfirm('この回のまとめて登録を取り消しますか？追加した支払いは削除し、上書きした支払いは前の内容に戻します。', { ok: '取り消す', danger: true });
+        if (!ok) return;
+        let res;
+        try {
+          res = await check(state.db.rpc('import_undo', { p_batch: batch }));
+        } catch (err) {
+          if (/not_logged_in/.test(String(err?.message || err))) return logout('ログインの有効期限が切れたか、暗証番号がリセットされました。もう一度ログインしてください。');
+          throw err;
+        }
+        await load();
+        state.imp = { text: state.imp?.text || '' };
+        render();
+        toast([res.removed ? `${res.removed}件を削除` : '', res.restored ? `${res.restored}件を元に戻しました` : '',
+          res.skipped ? `${res.skipped}件はあとから変更されていたため、そのままです` : ''].filter(Boolean).join('・') || '取り消すものがありませんでした');
+      });
+      break;
+    }
     case 'new-personal': state.view = { type: 'expense', id: null, newId: uuid(), personal: true }; render(); break;
     case 'edit-expense': state.view = { type: 'expense', id, snapshot: expenseSnapshot(id) }; render(); break;
     case 'close': state.view = null; render(); break;
