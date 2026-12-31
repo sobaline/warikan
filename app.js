@@ -895,7 +895,11 @@ function parseImport(text) {
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
   const out = { event: '', rows: [], errors: [], noTab: false, skipped: [] };
   const data = lines.map((l, i) => ({ l, n: i + 1 })).filter((x) => x.l.trim() && !x.l.trim().startsWith('#'));
-  if (data.length && !data.some((x) => x.l.includes('\t'))) {
+  // 区切りはタブ。AIのチャットからコピーするとタブが空白になることがあるので「|」区切りも読む
+  // 縦線は、アプリによって見た目の似た別の文字（｜ │ ┃ ¦ ∣ ︱）になることがあるので、どれでも読む
+  const BAR = /[|｜│┃¦∣︱]/;
+  const split = (line) => (line.includes('\t') ? line.split('\t') : line.split(new RegExp(BAR.source, 'g'))).map((x) => x.trim());
+  if (data.length && !data.some((x) => x.l.includes('\t') || BAR.test(x.l))) {
     out.noTab = true;
     return out;
   }
@@ -904,14 +908,14 @@ function parseImport(text) {
     const line = l.replace(/\s+$/, '');
     if (!line.trim()) continue;
     if (line.trim().startsWith('#')) {
-      const c = line.trim().split('\t');
-      if (c[0] === '#イベント' && c[1]) out.event = c[1].trim();
+      const c = split(line.trim());
+      if (c[0] === '#イベント' && c[1]) out.event = c[1];
       continue;
     }
-    const c = line.split('\t').map((x) => x.trim());
+    const c = split(line);
     const bad = (msg) => out.errors.push(`${n}行目：${msg}`);
     if (c.length < 5) { bad('列が足りません（払った人・金額・対象者・メモ・IDが必要です）'); continue; }
-    const [payer, amt, targetsRaw, memo, id, dateRaw] = c;
+    const [payer, amt, targetsRaw, memo, id, dateRaw, catRaw] = c;
     if (!payer) { bad('払った人が空です'); continue; }
     const amount = Number(String(amt).normalize('NFKC').replace(/[,円\s]/g, ''));
     if (!Number.isInteger(amount) || amount < 0) { bad(`金額「${amt}」が読めません`); continue; }
@@ -926,10 +930,13 @@ function parseImport(text) {
       if (!ok) { bad(`日付「${dateRaw}」が読めません（例：2026-12-30）`); continue; }
       date = dateRaw;
     }
+    // 7列目（なくてもよい）：種類
+    const category = catRaw ? CATEGORIES.find((x) => x === catRaw.normalize('NFKC').replace('観光･遊び', '観光・遊び')) : '';
+    if (catRaw && !category) { bad(`種類「${catRaw}」は使えません（${CATEGORIES.join('・')}）`); continue; }
     seen.add(id);
     // 本当に払ったお金だけを登録する。予定価格や0円の行は登録しない
     if (PROVISIONAL.test(memo) || amount === 0) { out.skipped.push(`${n}行目：${memo || id}（${amount === 0 ? '0円' : '予定価格'}）`); continue; }
-    out.rows.push({ line: n, payer, amount, targets, memo, id, date });
+    out.rows.push({ line: n, payer, amount, targets, memo, id, date, category });
   }
   if (!out.rows.length && !out.errors.length && !out.skipped.length) out.errors.push('登録できる行が見つかりません');
   return out;
@@ -989,7 +996,7 @@ function viewImport() {
           <h2>まとめて貼り付けて登録</h2>
           <p class="sub">コミケアプリの「割り勘に書き出す」でコピーした文字列を、そのまま貼り付けてください。登録の前に確認画面が出ます。</p>
           <textarea id="imp-text" rows="8" placeholder="#割り勘一括登録 v1">${esc(imp.text || '')}</textarea>
-          ${imp.noTab ? '<p class="error-text">形式が読めません。LINEなどを通すと形式が崩れます。コミケアプリから直接コピーしてください。</p>' : ''}
+          ${imp.noTab ? '<p class="error-text">形式が読めません。区切りが見つかりません（タブか「|」で区切ってください）。LINEなどを通すと形式が崩れるので、コミケアプリやAIの画面から直接コピーしてください。</p>' : ''}
           <div class="row">
             <button class="btn ghost" data-act="close">閉じる</button>
             <button class="btn primary grow" data-act="imp-parse">読み込む</button>
@@ -1032,7 +1039,7 @@ function viewImport() {
         <label class="check"><input type="checkbox" data-imp-sel="${esc(r.id)}" ${imp.sel[r.id] ? 'checked' : ''}></label>
         <div class="main">
           <div class="title">${esc(impTitle(imp, r))}</div>
-          <div class="sub">${dayLabel(r.date)}・${who(r.payer)}が立て替え → ${r.targets.map(who).join('・')}の分</div>
+          <div class="sub">${dayLabel(r.date)}・${r.targets.length === 1 && normName(r.targets[0]) === normName(r.payer) ? `${who(r.payer)}の買い物` : `${who(r.payer)}が立て替え → ${r.targets.map(who).join('・')}の分`}${r.category ? ` <span class="tag">${esc(r.category)}</span>` : ''}</div>
           ${c.kind === 'changed' ? `<div class="sub imp-diff">変更：${esc(c.diffs.join('・'))}</div>` : ''}
           ${c.editedInApp ? '<div class="sub imp-edited">割り勘アプリで直した後です。更新すると、アプリで直した内容が上書きされます。</div>' : ''}
         </div>
@@ -1056,7 +1063,7 @@ function viewImport() {
           <label>日付をまとめて変える
             <span class="row"><input type="date" id="imp-date" value="${esc(imp.bulkDate || '')}"><button class="btn small" data-act="imp-date">全部この日にする</button></span>
           </label>
-          <label>種類（新しく登録する分）
+          <label>${imp.rows.some((r) => r.category) ? '種類（列で決まっていない分）' : '種類（新しく登録する分）'}
             <select id="imp-cat">${CATEGORIES.map((c) => `<option ${imp.category === c ? 'selected' : ''}>${c}</option>`).join('')}<option value="" ${imp.category === '' ? 'selected' : ''}>なし</option></select>
           </label>
         </div>
@@ -1126,7 +1133,7 @@ async function saveImport() {
     title: impTitle(imp, r),
     amount: r.amount,
     paid_at: r.date,
-    category: imp.category,
+    category: r.category || imp.category,
     shares_text: [...new Set(r.targets.map(label))].join('・'),
   }));
   const batch = crypto.randomUUID();
