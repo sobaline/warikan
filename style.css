@@ -587,3 +587,8 @@ main > .seg { margin-bottom: 4px; }
 .imp-ai-body textarea { width: 100%; margin-top: 8px; font-size: 0.75rem; }
 .imp-undo-body .item { gap: 8px; }
 .imp-ai-body textarea[hidden] { display: none; }
+
+/* 下から出る画面の右上の × */
+.sheet-x-wrap { position: sticky; top: 0; height: 0; z-index: 6; display: flex; justify-content: flex-end; }
+.sheet-x { width: 38px; height: 38px; margin: -6px -6px 0 0; border-radius: 50%; border: 1px solid var(--line); background: var(--card); color: var(--sub); font-size: 1.3rem; line-height: 1; cursor: pointer; }
+.sheet > .card > h2 { padding-right: 40px; }

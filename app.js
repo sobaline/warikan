@@ -256,7 +256,7 @@ function settledStatus(e) {
 
 const CATEGORIES = ['食事', '交通', '宿', '観光・遊び', 'お土産', 'グッズ', 'その他'];
 // 家計簿の色（種類ごと。明るい画面でも暗い画面でも見える中間の色）
-const CAT_COLORS = { 食事: '#D85A30', 交通: '#378ADD', 宿: '#7F77DD', '観光・遊び': '#1D9E75', お土産: '#D4537E', グッズ: '#BA7517', その他: '#888780', 未分類: '#B4B2A9' };
+const CAT_COLORS = { 食事: '#D85A30', 交通: '#378ADD', 宿: '#7F77DD', '観光・遊び': '#1D9E75', お土産: '#D4537E', グッズ: '#BA7517', 賭け: '#993556', その他: '#888780', 未分類: '#B4B2A9' };
 const PAGE_SIZE = 5;      // 支払い一覧で最初に出す件数
 const PAGE_STEP = 10;     // 「もっと見る」で増やす件数
 const LOG_PAGE = 20;      // ログで最初に出す件数
@@ -605,6 +605,13 @@ async function joinGroup(form) {
 
 /* ---------- グループのホーム ---------- */
 
+// 下から出る画面の右上に、いつでも押せる「×」（閉じる・キャンセル）を付ける
+function addSheetClose() {
+  const card = app.querySelector('.sheet > .card');
+  if (!card || card.querySelector(':scope > .sheet-x-wrap')) return;
+  card.insertAdjacentHTML('afterbegin', '<div class="sheet-x-wrap"><button class="sheet-x" data-act="close" aria-label="閉じる">×</button></div>');
+}
+
 function renderGroup() {
   const d = state.data;
   if (app.querySelector('.tabs')) rememberForms();
@@ -633,6 +640,7 @@ function renderGroup() {
     </nav>
     <main>${views[state.tab]()}</main>
     ${viewSheet()}`;
+  addSheetClose();
   // 画面を描き直しても（タブを切り替えても）、入力途中の値と開いていた折りたたみを残す
   if (state.pendingDraft) {
     Object.assign(formMemory.forms, state.pendingDraft.forms || {});
@@ -884,7 +892,7 @@ function viewSheet() {
 }
 
 
-/* ---------- まとめて貼り付けて登録（コミケアプリなどから） ---------- */
+/* ---------- まとめて貼り付けて登録 ---------- */
 
 const IMPORT_HEAD = '#割り勘一括登録';
 const PROVISIONAL = /[（(]金額未入力・予定価格[）)]/;
@@ -986,6 +994,7 @@ function impRender() {
   const tmp = document.createElement('div');
   tmp.innerHTML = viewImport();
   card.innerHTML = tmp.querySelector('.card').innerHTML;
+  addSheetClose();
   card.scrollTop = y;
 }
 
@@ -1139,7 +1148,7 @@ function viewImport() {
   return `
     <div class="sheet">
       <div class="card">
-        <div class="imp-head"><h2>まとめて登録の確認</h2><button class="btn ghost small" data-act="close">閉じる</button></div>
+        <h2>まとめて登録の確認</h2>
         ${imp.event ? `<p class="sub">イベント：${esc(imp.event)}（メモの頭に付けます）</p>` : ''}
         ${imp.errors.length ? `<div class="imp-errors"><b>読めなかった行があります（この行は登録しません）</b><ul>${imp.errors.map((e) => `<li>${esc(e)}</li>`).join('')}</ul></div>` : ''}
         ${imp.skipped.length ? `<details class="genre imp-skipped" data-key="imp-skipped"><summary><span class="g-name">予定価格・0円の行は登録しません（${imp.skipped.length}件）</span></summary><ul class="imp-skip-list">${imp.skipped.map((x) => `<li>${esc(x)}</li>`).join('')}</ul></details>` : ''}
@@ -1258,7 +1267,8 @@ async function saveImport() {
 function viewExpenses() {
   const d = state.data;
   const all = sortedExpenses();
-  const mine = (e) => (isBet(e) ? 0 : shareAmounts(e).get(state.me) || 0);
+  // 賭けは、負けた分を使ったお金、勝った分をマイナスとして数える
+  const mine = (e) => (isBet(e) ? -(betResult(e).get(state.me) || 0) : shareAmounts(e).get(state.me) || 0);
   const groupList = all.filter((e) => !isPersonal(e) && !isBet(e));
   const total = groupList.reduce((sum, e) => sum + Math.round(Number(e.jpy_amount)), 0);
   const myTotal = all.reduce((sum, e) => sum + mine(e), 0);
@@ -1337,7 +1347,7 @@ function viewExpenses() {
     ${tools}
     ${list.length ? body + more : emptyMsg}
     ${all.some((e) => !e.jpy_confirmed) ? '<p class="hint"><span class="badge">仮</span> は自動レートで計算した金額です。カード明細の金額がわかったら、支払いを開いて書き換えてください。</p>' : ''}
-    <button class="btn ghost wide small imp-open" data-act="open-import">まとめて貼り付けて登録（コミケアプリなどから）</button>
+    <button class="btn ghost wide small imp-open" data-act="open-import">まとめて貼り付けて登録</button>
     ${viewLoans()}`;
 }
 
@@ -2145,27 +2155,32 @@ function refreshKbCats() {
   const tmp = document.createElement('div');
   tmp.innerHTML = viewMine();
   box.innerHTML = tmp.querySelector('#kb-cat-body').innerHTML;
+  for (const id of ['kb-from', 'kb-to']) document.getElementById(id).value = tmp.querySelector(`#${id}`).value;
 }
 
 function viewMine() {
+  // マイナス（賭けで勝った分など）は「−」を付けて出す
+  const yenS = (v) => (v < 0 ? `−${yen(-v)}` : yen(v));
   const me = state.me;
   const items = sortedExpenses()
-    .filter((e) => !isBet(e))
-    .map((e) => ({ e, v: shareAmounts(e).get(me) || 0 }))
-    .filter((x) => x.v > 0);
+    .map((e) => ({ e, v: isBet(e) ? -(betResult(e).get(me) || 0) : shareAmounts(e).get(me) || 0 }))
+    .filter((x) => (isBet(x.e) ? x.v !== 0 : x.v > 0));
   const total = items.reduce((sum, x) => sum + x.v, 0);
   const personal = items.filter((x) => isPersonal(x.e)).reduce((sum, x) => sum + x.v, 0);
-  const catOf = (e) => e.category || '未分類';
-  const CAT_ORDER = [...CATEGORIES, '未分類'];
+  const betNet = items.filter((x) => isBet(x.e)).reduce((sum, x) => sum + x.v, 0);
+  const catOf = (e) => (isBet(e) ? '賭け' : e.category || '未分類');
+  const CAT_ORDER = [...CATEGORIES, '賭け', '未分類'];
   const sum = (xs) => xs.reduce((a, x) => a + x.v, 0);
 
   // 種類ごとの合計（多い順）
-  const byCat = (xs) => CAT_ORDER.map((c) => [c, sum(xs.filter((x) => catOf(x.e) === c))])
-    .filter(([, v]) => v > 0).sort((a, b) => b[1] - a[1]);
+  const byCat = (xs) => CAT_ORDER.map((c) => [c, sum(xs.filter((x) => catOf(x.e) === c)), xs.some((x) => catOf(x.e) === c)])
+    .filter(([, v, has]) => v > 0 || (has && v !== 0)).map(([c, v]) => [c, v]).sort((a, b) => b[1] - a[1]);
   // 種類の割合を色分けした横棒
   const stack = (xs) => {
-    const t = sum(xs) || 1;
-    return `<span class="stack">${byCat(xs).map(([c, v]) => `<span style="width:${(v / t) * 100}%;background:${CAT_COLORS[c]}"></span>`).join('')}</span>`;
+    // 横棒は使った分だけで描く（賭けで勝った分のマイナスは描かない）
+    const pos = byCat(xs).filter(([, v]) => v > 0);
+    const t = pos.reduce((a, [, v]) => a + v, 0) || 1;
+    return `<span class="stack">${pos.map(([c, v]) => `<span style="width:${(v / t) * 100}%;background:${CAT_COLORS[c]}"></span>`).join('')}</span>`;
   };
   const dot = (c) => `<span class="dot" style="background:${CAT_COLORS[c]}"></span>`;
 
@@ -2178,12 +2193,12 @@ function viewMine() {
   const dayGroups = dayKeys.map((d) => {
     const its = items.filter((x) => dayOf(x.e) === d);
     const body = byCat(its).map(([c, v]) => `
-      <div class="kb-cat"><span>${dot(c)}${esc(c)}</span><b>${yen(v)}</b></div>
+      <div class="kb-cat"><span>${dot(c)}${esc(c)}</span><b>${yenS(v)}</b></div>
       <ul class="list">${its.filter((x) => catOf(x.e) === c).map(mineRow).join('')}</ul>`).join('');
     return `
       <details class="kb-day" data-key="day:${esc(d)}">
         <summary>
-          <span class="kb-head"><span class="g-name">${d === 'prepaid' ? '旅行前' : dayLabel(d)}<span class="sub">（${its.length}件）</span></span><b>${yen(sum(its))}</b></span>
+          <span class="kb-head"><span class="g-name">${d === 'prepaid' ? '旅行前' : dayLabel(d)}<span class="sub">（${its.length}件）</span></span><b>${yenS(sum(its))}</b></span>
           ${stack(its)}
         </summary>
         <div class="kb-body">${body}</div>
@@ -2192,12 +2207,16 @@ function viewMine() {
 
   // 種類別（折りたたみ）。期間を選べる。種類を開くと明細
   // 期間は、使った日（旅行前の支払いは使う日、なければ払った日）で絞る
-  const range = state.kbRange || { from: '', to: '' };
+  const rangeSet = state.kbRange || { from: '', to: '' };
   const useDay = (e) => (e.prepaid ? e.used_at || e.paid_at : e.paid_at);
+  const allDays = items.map((x) => useDay(x.e)).sort();
+  const minDay = allDays[0] || '';
+  const maxDay = allDays[allDays.length - 1] || '';
+  const range = { from: rangeSet.from || minDay, to: rangeSet.to || maxDay };
   const inRange = (x) => (!range.from || useDay(x.e) >= range.from) && (!range.to || useDay(x.e) <= range.to);
   const ranged = items.filter(inRange);
-  const allDays = items.map((x) => useDay(x.e)).sort();
-  const rangeLabel = range.from || range.to
+  const isAll = range.from <= minDay && range.to >= maxDay;
+  const rangeLabel = !isAll
     ? `${range.from ? dayLabel(range.from) : '最初'} 〜 ${range.to ? dayLabel(range.to) : '最後'}`
     : '全期間';
   const catGroups = byCat(ranged).map(([c, v]) => {
@@ -2206,7 +2225,7 @@ function viewMine() {
       <details class="genre" data-key="genre:${esc(c)}">
         <summary>
           <span class="g-name">${dot(c)}${esc(c)}<span class="sub">（${its.length}件）</span></span>
-          <span class="g-val">${yen(v)}</span>
+          <span class="g-val">${yenS(v)}</span>
         </summary>
         <ul class="list">${its.map(mineRow).join('')}</ul>
       </details>`;
@@ -2217,9 +2236,9 @@ function viewMine() {
     <li class="item" data-act="edit-expense" data-id="${e.id}">
       <div class="main">
         <div class="title">${esc(e.title)}${isPersonal(e) ? ' <span class="tag">個人</span>' : ''}</div>
-        <div class="sub">${e.paid_time && !e.prepaid ? `${e.paid_time.slice(0, 5)}・` : ''}${isPersonal(e) ? '自分の買い物' : `${yen(e.jpy_amount)}のうち`}</div>
+        <div class="sub">${e.paid_time && !e.prepaid ? `${e.paid_time.slice(0, 5)}・` : ''}${isBet(e) ? (v < 0 ? '賭けで勝った分' : '賭けで負けた分') : isPersonal(e) ? '自分の買い物' : `${yenS(e.jpy_amount)}のうち`}</div>
       </div>
-      <div class="amt">${yen(v)}</div>
+      <div class="amt">${yenS(v)}</div>
     </li>`;
   }
 
@@ -2228,8 +2247,8 @@ function viewMine() {
       <div class="card">
         <h2>わたしの家計簿</h2>
         <p class="sub">「${esc(state.data.group.name)}」で${esc(nameOf(me))}が使ったお金（自分の負担分）</p>
-        <div class="mine-total"><b>${yen(total)}</b>
-          <span class="sub">割り勘 ${yen(total - personal)} ／ 自分の買い物 ${yen(personal)}</span></div>
+        <div class="mine-total"><b>${yenS(total)}</b>
+          <span class="sub">割り勘 ${yenS(total - personal - betNet)} ／ 自分の買い物 ${yenS(personal)}${betNet ? ` ／ 賭け ${yenS(betNet)}` : ''}</span></div>
         ${items.length ? `
           ${stack(items)}
           <details class="genre kb-cats" data-key="kb-cats">
@@ -2241,7 +2260,7 @@ function viewMine() {
               <button class="btn ghost small" data-act="kb-range-clear">全期間</button>
             </div>
             <div id="kb-cat-body">
-              <div class="kb-range-total"><span>${esc(rangeLabel)}</span><b>${yen(sum(ranged))}</b></div>
+              <div class="kb-range-total"><span>${esc(rangeLabel)}</span><b>${yenS(sum(ranged))}</b></div>
               <div class="genres">${catGroups || '<p class="empty">この期間はありません</p>'}</div>
             </div>
           </details>
@@ -2781,8 +2800,6 @@ app.addEventListener('click', (ev) => {
     case 'open-mine': state.view = { type: 'mine' }; render(); break;
     case 'kb-range-clear': {
       state.kbRange = { from: '', to: '' };
-      document.getElementById('kb-from').value = '';
-      document.getElementById('kb-to').value = '';
       refreshKbCats();
       break;
     }
