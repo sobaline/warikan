@@ -931,7 +931,10 @@ function parseImport(text) {
     const targets = [...new Set(targetsRaw.split(/[/／]/).map((x) => x.trim()).filter(Boolean))];
     if (!targets.length) { bad('対象者が空です'); continue; }
     if (!id) { bad('IDが空です'); continue; }
-    if (seen.has(id)) { bad(`ID「${id}」が上の行と同じです`); continue; }
+    // 自分の買い物は人ごとに別物なので、同じIDでも払った人が違えばよい
+    const selfRow = targets.length === 1 && normName(targets[0]) === normName(payer);
+    const seenKey = selfRow ? `${id}@${normName(payer)}` : id;
+    if (seen.has(seenKey)) { bad(`ID「${id}」が上の行と同じです`); continue; }
     let date = today();
     if (dateRaw) {
       const ok = /^\d{4}-\d{2}-\d{2}$/.test(dateRaw) && !Number.isNaN(new Date(`${dateRaw}T00:00:00`).getTime())
@@ -942,7 +945,7 @@ function parseImport(text) {
     // 7列目（なくてもよい）：種類
     const category = catRaw ? CATEGORIES.find((x) => x === catRaw.normalize('NFKC').replace('観光･遊び', '観光・遊び')) : '';
     if (catRaw && !category) { bad(`種類「${catRaw}」は使えません（${CATEGORIES.join('・')}）`); continue; }
-    seen.add(id);
+    seen.add(seenKey);
     // 本当に払ったお金だけを登録する。予定価格や0円の行は登録しない
     if (PROVISIONAL.test(memo) || amount === 0) { out.skipped.push(`${n}行目：${memo || id}（${amount === 0 ? '0円' : '予定価格'}）`); continue; }
     out.rows.push({ line: n, payer, amount, targets, memo, id, date, category });
@@ -968,9 +971,30 @@ const impReady = (imp) => imp.names.every((n) => imp.map[n]);
 const impMemberName = (imp, v) => (v === 'new' ? null : nameOf(v));
 
 // 行の種類：new（新しい）・changed（内容が変わった）・same（登録済みで同じ）・deleted（前に削除した）
+// 自分の買い物（払った人＝対象者1人）は、人ごとに別の買い物として扱う。
+// 別の人が同じ指示文で作ると同じIDになることがあるので、保存するIDに払った人を付けて区別する
+function impIsSelf(r) {
+  return r.targets.length === 1 && normName(r.targets[0]) === normName(r.payer);
+}
+function impKey(imp, r) {
+  const p = impResolve(imp, r.payer);
+  return impIsSelf(r) && p && p !== 'new' ? `${r.id}@${p}` : r.id;
+}
+// すでに登録した支払いを探す（前の形＝人を付けていないIDでも、同じ人の物なら同じと見る）
+function impExisting(imp, r) {
+  const all = state.data.allExpenses;
+  const key = impKey(imp, r);
+  const hit = all.find((x) => x.import_id === key);
+  if (hit || key === r.id) return hit;
+  const p = impResolve(imp, r.payer);
+  return all.find((x) => x.import_id === r.id && x.payer_id === p);
+}
+const impDefaultSel = (c) => c.kind === 'new' || (c.kind === 'changed' && !c.editedInApp && !c.titleChanged);
+const impSel = (imp, r, c) => imp.sel[r.line] ?? impDefaultSel(c);
+
 function impClassify(imp, r) {
-  const e = state.data.allExpenses.find((x) => x.import_id === r.id);
-  if (!e) return { kind: imp.deleted.has(r.id) ? 'deleted' : 'new' };
+  const e = impExisting(imp, r);
+  if (!e) return { kind: imp.deleted.has(impKey(imp, r)) || (!impIsSelf(r) && imp.deleted.has(r.id)) ? 'deleted' : 'new' };
   const diffs = [];
   const amt = Math.round(Number(e.jpy_amount));
   if (amt !== r.amount) diffs.push(`${yen(amt)} → ${yen(r.amount)}`);
@@ -1000,35 +1024,46 @@ function impRender() {
 
 // 自分の買い物のメモを、まとめて登録の形にしてもらうためのAIへの文
 function aiPromptText() {
-  return `あなたは、私が自分で払ったお金のメモを、割り勘アプリに貼り付ける形式に変換する係です。
-一番下の「名前」と「メモ」を読んで、次のルールで書き出してください。
+  const me = nameOf(state.me);
+  const members = state.data.members.map((m) => m.name);
+  const other = members.find((n) => n !== me) || 'ほかの人';
+  return `あなたは、私が払ったお金のメモを、割り勘アプリに貼り付ける形式に変換する係です。
+一番下の「名前」「メンバー」「メモ」を読んで、次のルールで書き出してください。
 
 【書き出す形式】
 ・1行目は必ず「#割り勘一括登録 v1」
 ・2行目は見出し「#払った人 | 金額 | 対象者 | メモ | ID | 日付 | 種類」
 ・そのあと、買った物1つにつき1行。7つの項目を「 | 」で区切る
-  例：たろう | 580 | たろう | 1日目 電車 京都→大阪 | my-20261227-電車-京都-大阪 | 2026-12-27 | 交通
+  例（自分の分だけ）：${me} | 580 | ${me} | 1日目 電車 京都→大阪 | my-20261227-電車-京都-大阪 | 2026-12-27 | 交通
+  例（2人分をまとめて払った）：${me} | 2000 | ${me}/${other} | 2日目 夜 ラーメン 2人分 | my-${me}-20261228-夜-ラーメン | 2026-12-28 | 食事
 ・全体を1つのコードブロックに入れる（コピーしやすくするため）
 
 【各項目のルール】
-1. 払った人・対象者：どちらも、一番下の「名前」に書いた名前をそのまま書く（1文字も変えない）
-2. 金額：円の整数だけ（「円」やカンマは付けない）
-3. メモ：「◯日目 内容」の形で短く（例：2日目 夜 焼肉）。「|」は使わない
-4. ID：「my-日付8桁-内容を表す短い言葉」で、買い物の中身から作る
-   （例：my-20261227-電車-京都-大阪、my-20261228-昼-つけ麺）
-   ・通し番号は使わない
+1. 払った人：一番下の「名前」をそのまま書く（1文字も変えない）
+2. 金額：私が払った合計の金額。円の整数だけ（「円」やカンマは付けない）
+3. 対象者：その買い物が誰の分か
+   ・自分の分だけなら、自分の名前だけ
+   ・ほかの人の分もまとめて払ったときは、その人たちの名前を「/」でつないで書く（自分の分も入っていれば自分も書く）
+   ・ほかの人の分だけを立て替えたときは、その人の名前だけ（自分は書かない）
+   ・名前は一番下の「メンバー」にある書き方をそのまま使う。メンバーにいない人の名前が出てきたら、書き出す前に私に聞く
+   ・対象者が何人でも、金額はアプリが均等に割る。均等でないとき（例：私は1000円分、Aは1500円分）は、人ごとに行を分けて、それぞれの金額と対象者を書く
+4. メモ：「◯日目 内容」の形で短く（例：2日目 夜 焼肉）。何人分かわかれば「2人分」なども書く。「|」は使わない
+5. ID：買い物の中身から作る。通し番号は使わない
+   ・対象者が自分だけの行：「my-日付8桁-内容を表す短い言葉」（例：my-20261227-電車-京都-大阪）
+   ・対象者にほかの人が入る行：「my-自分の名前-日付8桁-内容を表す短い言葉」（例：my-${me}-20261228-夜-ラーメン）
    ・同じ買い物には、何回書き出しても必ず同じIDを付ける（前に出したIDは変えない）
-   ・同じ日に同じ内容が2回あるときだけ、末尾に -2、-3 を付ける
+   ・同じ日に同じ内容が2回あるとき、または人ごとに行を分けたときは、末尾に -2、-3 を付ける
    ・「|」と空白は使わない
-5. 日付：YYYY-MM-DD
+6. 日付：YYYY-MM-DD
    ・メモに日付があればそれを使う
    ・「◯日目」しか書いていないときは、書き出す前に「1日目は何月何日ですか？」と私に聞く
    ・年が書いていないときは、今年として扱う
-6. 種類：${CATEGORIES.join('・')} のどれか1つ（これ以外は書かない）
+7. 種類：${CATEGORIES.join('・')} のどれか1つ（これ以外は書かない）
 
 【金額がメモに書いていないとき】
 ・電車・バスの運賃、入場料など、調べればわかるものはウェブで調べて入れる
   （電車はICカードの大人運賃。特急・新幹線なら指定席かどうかなど、前提がわからなければ私に聞く）
+  （何人分か書いてあれば、1人分の金額×人数を金額にする）
 ・店の料理など、調べても正確な金額がわからないものは、行に入れずに
   コードブロックの下で「金額を教えてください」と私に聞く
 ・予想や「だいたい」の金額で行を作らない（本当に払った金額だけを書く）
@@ -1038,9 +1073,10 @@ function aiPromptText() {
 ・金額がわからず行に入れなかったもの
 ・それ以外の説明はいらない
 
-名前（割り勘アプリでの自分の名前）：${nameOf(state.me)}
+名前（割り勘アプリでの自分の名前）：${me}
+メンバー（割り勘アプリに登録している全員の名前）：${members.join('、')}
 
-メモ：
+メモ（誰かの分も払ったときは「Aと2人分」「Bの分」のように書いてください）：
 （ここに書く）
 `;
 }
@@ -1105,7 +1141,7 @@ function viewImport() {
   const deleted = by('deleted');
   const same = by('same');
   const ready = impReady(imp);
-  const selected = rows.filter((x) => x.c.kind !== 'same' && imp.sel[x.r.id]);
+  const selected = rows.filter((x) => x.c.kind !== 'same' && impSel(imp, x.r, x.c));
   const addN = selected.filter((x) => x.c.kind !== 'changed').length;
   const updN = selected.filter((x) => x.c.kind === 'changed').length;
   const total = selected.reduce((s, x) => s + x.r.amount, 0);
@@ -1130,7 +1166,7 @@ function viewImport() {
     };
     return `
       <li class="imp-row">
-        <label class="check"><input type="checkbox" data-imp-sel="${esc(r.id)}" ${imp.sel[r.id] ? 'checked' : ''}></label>
+        <label class="check"><input type="checkbox" data-imp-sel="${r.line}" ${impSel(imp, r, c) ? 'checked' : ''}></label>
         <div class="main">
           <div class="title">${esc(impTitle(imp, r))}</div>
           <div class="sub">${dayLabel(r.date)}・${r.targets.length === 1 && normName(r.targets[0]) === normName(r.payer) ? `${who(r.payer)}の買い物` : `${who(r.payer)}が立て替え → ${r.targets.map(who).join('・')}の分`}${r.category ? ` <span class="tag">${esc(r.category)}</span>` : ''}</div>
@@ -1192,16 +1228,15 @@ async function parseImportText() {
     remembered[n] = !auto[n] && !!map[n];
   }
   // 前に削除したIDを調べる（今は残っていないもの）
-  const missing = p.rows.map((r) => r.id).filter((id) => !state.data.allExpenses.some((e) => e.import_id === id));
+  // 前に削除したか調べる（人を付けたIDと付けていないIDの両方）
+  const missing = [...new Set(p.rows.flatMap((r) => [r.id, ...state.data.members.map((m) => `${r.id}@${m.id}`)]))]
+    .filter((id) => !state.data.allExpenses.some((e) => e.import_id === id));
   let deleted = [];
   if (missing.length) deleted = (await check(state.db.rpc('import_deleted_ids', { p_ids: missing }))) || [];
   Object.assign(imp, { parsed: true, ...p, names, map, auto, remembered, deleted: new Set(deleted), category: 'グッズ', bulkDate: '' });
+  // チェックは、自分で変えるまでは行の種類から決める（名前の対応を選ぶと種類が変わることがあるため）
+  // 名前まで変わった行は、IDが同じ別の買い物の可能性があるので、最初はチェックしない
   imp.sel = {};
-  for (const r of p.rows) {
-    const c = impClassify(imp, r);
-    // 名前まで変わった行は、IDが同じ別の買い物の可能性があるので、最初はチェックしない
-    imp.sel[r.id] = c.kind === 'new' || (c.kind === 'changed' && !c.editedInApp && !c.titleChanged);
-  }
   impRender();
   document.querySelector('.sheet .card').scrollTop = 0;
 }
@@ -1209,7 +1244,7 @@ async function parseImportText() {
 async function saveImport() {
   const imp = state.imp;
   if (!impReady(imp)) return toast('名前の対応をすべて決めてください');
-  const picked = imp.rows.map((r) => ({ r, c: impClassify(imp, r) })).filter((x) => x.c.kind !== 'same' && imp.sel[x.r.id]);
+  const picked = imp.rows.map((r) => ({ r, c: impClassify(imp, r) })).filter((x) => x.c.kind !== 'same' && impSel(imp, x.r, x.c));
   if (!picked.length) return toast('登録するものがありません');
   const newNames = imp.names.filter((n) => imp.map[n] === 'new');
   const ref = (name) => {
@@ -1223,7 +1258,7 @@ async function saveImport() {
   const p_rows = picked.map(({ r, c }) => ({
     op: c.kind === 'changed' ? 'update' : 'insert',
     id: c.e?.id,
-    import_id: r.id,
+    import_id: c.e?.import_id || (impIsSelf(r) && impResolve(imp, r.payer) !== 'new' ? impKey(imp, r) : r.id),
     payer: ref(r.payer),
     targets: [...new Set(r.targets.map(ref))],
     title: impTitle(imp, r),
